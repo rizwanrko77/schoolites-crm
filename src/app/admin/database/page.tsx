@@ -3,6 +3,7 @@
 import React, { useState, useEffect, useRef } from 'react';
 import Link from 'next/link';
 import { COUNTRY_DATA, Country, DEFAULT_COUNTRY } from '@/lib/countries';
+import { getDemoStatusMeta, resolveEffectiveDemoStatus } from '@/lib/leadStatuses';
 
 interface PlaceRecord {
   id: string;
@@ -42,6 +43,9 @@ interface PlaceRecord {
   assigned_user_role?: string | null;
   converted_lead_code?: string | null;
   converted_lead_status?: string | null;
+  converted_demo_status?: string | null;
+  converted_demo_date?: string | null;
+  converted_demo_time?: string | null;
   raw_payload?: any;
 }
 
@@ -496,6 +500,8 @@ export default function AdminDatabasePage() {
       not_interested: { label: 'Not Interested', color: '#e2e8f0', bg: 'rgba(226, 232, 240, 0.1)', icon: '✕' },
       not_relevant: { label: 'Not Relevant', color: '#94a3b8', bg: 'rgba(148, 163, 184, 0.12)', icon: '🚫' },
       following_up: { label: 'Following Up', color: '#c084fc', bg: 'rgba(192, 132, 252, 0.15)', icon: '🔄' },
+      has_own_erp: { label: 'Has Own ERP', color: '#f59e0b', bg: 'rgba(245, 158, 11, 0.15)', icon: '🏠' },
+      has_3rd_party_erp: { label: 'Has 3rd Party ERP', color: '#2dd4bf', bg: 'rgba(45, 212, 191, 0.15)', icon: '🧩' },
       converted_to_lead: { label: 'Converted to Lead', color: '#10b981', bg: 'rgba(16, 185, 129, 0.25)', icon: '🎯' },
     };
 
@@ -1067,6 +1073,9 @@ export default function AdminDatabasePage() {
                     <option value="interested">🔥 Interested</option>
                     <option value="contact_later">📅 Callback Scheduled</option>
                     <option value="following_up">🔄 Following Up</option>
+                    <option value="has_own_erp">🏠 Has Own ERP</option>
+                    <option value="has_3rd_party_erp">🧩 Has 3rd Party ERP</option>
+                    <option value="demo_scheduled">📅 Demo Scheduled (Active)</option>
                     <option value="converted_to_lead">🎯 Converted to Lead</option>
                     <option value="not_interested">✕ Not Interested</option>
                     <option value="not_relevant">🚫 Not Relevant</option>
@@ -1240,10 +1249,19 @@ export default function AdminDatabasePage() {
                           <td className="enterprise-td">
                             {getStatusBadge(p.status)}
                             {p.converted_lead_code && (
-                              <div style={{ marginTop: '4px' }}>
+                              <div style={{ marginTop: '4px', display: 'flex', flexDirection: 'column', gap: '3px', alignItems: 'flex-start' }}>
                                 <span className="enterprise-code-pill" style={{ fontSize: '0.7rem', color: '#34d399' }}>
                                   Lead: {p.converted_lead_code}
                                 </span>
+                                {(() => {
+                                  const effDemo = resolveEffectiveDemoStatus(p.converted_demo_status, p.converted_lead_status, Boolean(p.converted_demo_date));
+                                  const dm = getDemoStatusMeta(effDemo);
+                                  return (
+                                    <span style={{ fontSize: '0.68rem', fontWeight: 700, color: dm.color }}>
+                                      {dm.icon} {dm.label}
+                                    </span>
+                                  );
+                                })()}
                               </div>
                             )}
                           </td>

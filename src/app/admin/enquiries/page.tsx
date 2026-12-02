@@ -344,8 +344,6 @@ export default function AdminEnquiriesPage() {
               <option value="pending">⏳ Pending Conversion</option>
               <option value="active">🎯 Active Lead Pipeline</option>
               <option value="assigned">📋 Assigned</option>
-              <option value="demo_scheduled">📅 Demo Scheduled</option>
-              <option value="demo_completed">🎥 Demo Completed</option>
               <option value="in_discussion">💬 In Discussion</option>
               <option value="following_up">🔄 Following Up</option>
               <option value="proposal_sent">📄 Proposal Sent</option>

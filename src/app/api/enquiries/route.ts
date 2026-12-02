@@ -26,6 +26,9 @@ export async function GET(req: NextRequest) {
                  u_owner.name as owner_name, u_owner.user_code as owner_code, u_owner.role as owner_role,
                  u_prom.name as promoter_name, u_prom.user_code as promoter_code,
                  l.lead_code, l.status as lead_status, l.deal_value as lead_deal_value,
+                 l.demo_status as lead_demo_status, l.preferred_slot_date as lead_demo_date,
+                 l.preferred_slot_time as lead_demo_time, l.preferred_slot_mode as lead_demo_mode,
+                 l.demo_meet_url as lead_demo_meet_url,
                  u_mgr.name as manager_name, u_mgr.user_code as manager_code
           FROM enquiries e
           LEFT JOIN users u_owner ON e.owner_id = u_owner.id
@@ -43,6 +46,9 @@ export async function GET(req: NextRequest) {
                  u_owner.name as owner_name, u_owner.user_code as owner_code, u_owner.role as owner_role,
                  u_prom.name as promoter_name, u_prom.user_code as promoter_code,
                  l.lead_code, l.status as lead_status, l.deal_value as lead_deal_value,
+                 l.demo_status as lead_demo_status, l.preferred_slot_date as lead_demo_date,
+                 l.preferred_slot_time as lead_demo_time, l.preferred_slot_mode as lead_demo_mode,
+                 l.demo_meet_url as lead_demo_meet_url,
                  u_mgr.name as manager_name, u_mgr.user_code as manager_code
           FROM enquiries e
           LEFT JOIN users u_owner ON e.owner_id = u_owner.id
@@ -61,6 +67,8 @@ export async function GET(req: NextRequest) {
                u_owner.name as owner_name, u_owner.user_code as owner_code, u_owner.role as owner_role,
                u_prom.name as promoter_name, u_prom.user_code as promoter_code,
                l.lead_code, l.status as lead_status, l.deal_value as lead_deal_value,
+               l.demo_status as lead_demo_status, l.preferred_slot_date as lead_demo_date,
+               l.preferred_slot_time as lead_demo_time, l.preferred_slot_mode as lead_demo_mode,
                u_mgr.name as manager_name, u_mgr.user_code as manager_code
         FROM enquiries e
         LEFT JOIN users u_owner ON e.owner_id = u_owner.id
@@ -86,6 +94,9 @@ export async function GET(req: NextRequest) {
                u_owner.name as owner_name, u_owner.user_code as owner_code, u_owner.role as owner_role,
                u_prom.name as promoter_name, u_prom.user_code as promoter_code,
                l.lead_code, l.status as lead_status, l.deal_value as lead_deal_value,
+               l.demo_status as lead_demo_status, l.preferred_slot_date as lead_demo_date,
+               l.preferred_slot_time as lead_demo_time, l.preferred_slot_mode as lead_demo_mode,
+               l.demo_meet_url as lead_demo_meet_url,
                u_mgr.name as manager_name, u_mgr.user_code as manager_code
         FROM enquiries e
         LEFT JOIN users u_owner ON e.owner_id = u_owner.id
@@ -107,6 +118,9 @@ export async function GET(req: NextRequest) {
                u_owner.name as owner_name, u_owner.user_code as owner_code, u_owner.role as owner_role,
                u_prom.name as promoter_name, u_prom.user_code as promoter_code,
                l.lead_code, l.status as lead_status, l.deal_value as lead_deal_value,
+               l.demo_status as lead_demo_status, l.preferred_slot_date as lead_demo_date,
+               l.preferred_slot_time as lead_demo_time, l.preferred_slot_mode as lead_demo_mode,
+               l.demo_meet_url as lead_demo_meet_url,
                u_mgr.name as manager_name, u_mgr.user_code as manager_code
         FROM enquiries e
         LEFT JOIN users u_owner ON e.owner_id = u_owner.id

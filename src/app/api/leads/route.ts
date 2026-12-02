@@ -1,6 +1,8 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { getSessionUser } from '@/lib/auth';
 import { sql } from '@/lib/db';
+import { VALID_DEMO_MODES, resolveEffectiveDemoStatus } from '@/lib/leadStatuses';
+import { compareDemoSlots, isDemoOverdue, isDemoTodayIST, isDemoUpcomingIST, sanitizeHttpUrl, toSlotDateKey } from '@/lib/slotFormat';
 
 export async function GET(req: NextRequest) {
   try {
@@ -12,6 +14,7 @@ export async function GET(req: NextRequest) {
     const { searchParams } = new URL(req.url);
     const view = searchParams.get('view') || 'all'; // 'unassigned', 'my', 'all', 'created_by_me'
     const statusParam = searchParams.get('statuses') || searchParams.get('status');
+    const demoFilter = (searchParams.get('demo_filter') || 'all').toLowerCase().trim();
     const sortBy = searchParams.get('sort_by') || 'created_desc';
     const search = searchParams.get('search')?.toLowerCase().trim() || '';
 
@@ -26,7 +29,9 @@ export async function GET(req: NextRequest) {
                l.spoc_name, l.spoc_role, l.spoc_phone, l.spoc_email,
                l.dm_same_as_spoc, l.dm_name, l.dm_role, l.dm_phone, l.dm_email,
                l.additional_contact_name, l.additional_contact_role, l.additional_contact_phone, l.additional_contact_email,
-               l.decision_flow, l.preferred_slot_date, l.preferred_slot_time, l.preferred_slot_mode, l.expected_start_date, l.additional_details,
+               l.decision_flow, l.preferred_slot_date, l.preferred_slot_time, l.preferred_slot_mode,
+               l.demo_meet_url, l.demo_status, l.demo_status_reason, l.demo_updated_at, l.demo_updated_by, l.demo_completed_at,
+               l.expected_start_date, l.additional_details,
                l.status, l.deal_value, l.is_duplicate, l.duplicate_of_lead_id, l.duplicate_flag_cleared,
                l.created_at, l.updated_at,
                u_owner.name as owner_name, u_owner.user_code as owner_code, u_owner.role as owner_role,
@@ -48,7 +53,9 @@ export async function GET(req: NextRequest) {
                l.institute_type, l.institute_name, l.country, l.city, l.student_strength,
                l.current_erp, l.current_erp_name,
                l.spoc_name, l.spoc_role, l.spoc_phone, l.spoc_email,
-               l.decision_flow, l.preferred_slot_date, l.preferred_slot_time, l.preferred_slot_mode, l.expected_start_date, l.additional_details,
+               l.decision_flow, l.preferred_slot_date, l.preferred_slot_time, l.preferred_slot_mode,
+               l.demo_status, l.demo_updated_at,
+               l.expected_start_date, l.additional_details,
                l.status, l.deal_value, l.is_duplicate, l.duplicate_of_lead_id, l.duplicate_flag_cleared,
                l.created_at, l.updated_at,
                u_owner.name as owner_name, u_owner.user_code as owner_code, u_owner.role as owner_role,
@@ -81,7 +88,9 @@ export async function GET(req: NextRequest) {
                l.spoc_name, l.spoc_role, l.spoc_phone, l.spoc_email,
                l.dm_same_as_spoc, l.dm_name, l.dm_role, l.dm_phone, l.dm_email,
                l.additional_contact_name, l.additional_contact_role, l.additional_contact_phone, l.additional_contact_email,
-               l.decision_flow, l.preferred_slot_date, l.preferred_slot_time, l.preferred_slot_mode, l.expected_start_date, l.additional_details,
+               l.decision_flow, l.preferred_slot_date, l.preferred_slot_time, l.preferred_slot_mode,
+               l.demo_meet_url, l.demo_status, l.demo_status_reason, l.demo_updated_at, l.demo_updated_by, l.demo_completed_at,
+               l.expected_start_date, l.additional_details,
                l.status, l.deal_value, l.is_duplicate, l.duplicate_of_lead_id, l.duplicate_flag_cleared,
                l.created_at, l.updated_at,
                u_owner.name as owner_name, u_owner.user_code as owner_code, u_owner.role as owner_role,
@@ -105,7 +114,9 @@ export async function GET(req: NextRequest) {
                l.spoc_name, l.spoc_role, l.spoc_phone, l.spoc_email,
                l.dm_same_as_spoc, l.dm_name, l.dm_role, l.dm_phone, l.dm_email,
                l.additional_contact_name, l.additional_contact_role, l.additional_contact_phone, l.additional_contact_email,
-               l.decision_flow, l.preferred_slot_date, l.preferred_slot_time, l.preferred_slot_mode, l.expected_start_date, l.additional_details,
+               l.decision_flow, l.preferred_slot_date, l.preferred_slot_time, l.preferred_slot_mode,
+               l.demo_meet_url, l.demo_status, l.demo_status_reason, l.demo_updated_at, l.demo_updated_by, l.demo_completed_at,
+               l.expected_start_date, l.additional_details,
                l.status, l.deal_value, l.is_duplicate, l.duplicate_of_lead_id, l.duplicate_flag_cleared,
                l.created_at, l.updated_at,
                u_owner.name as owner_name, u_owner.user_code as owner_code, u_owner.role as owner_role,
@@ -129,7 +140,9 @@ export async function GET(req: NextRequest) {
                l.spoc_name, l.spoc_role, l.spoc_phone, l.spoc_email,
                l.dm_same_as_spoc, l.dm_name, l.dm_role, l.dm_phone, l.dm_email,
                l.additional_contact_name, l.additional_contact_role, l.additional_contact_phone, l.additional_contact_email,
-               l.decision_flow, l.preferred_slot_date, l.preferred_slot_time, l.preferred_slot_mode, l.expected_start_date, l.additional_details,
+               l.decision_flow, l.preferred_slot_date, l.preferred_slot_time, l.preferred_slot_mode,
+               l.demo_meet_url, l.demo_status, l.demo_status_reason, l.demo_updated_at, l.demo_updated_by, l.demo_completed_at,
+               l.expected_start_date, l.additional_details,
                l.status, l.deal_value, l.is_duplicate, l.duplicate_of_lead_id, l.duplicate_flag_cleared,
                l.created_at, l.updated_at,
                u_owner.name as owner_name, u_owner.user_code as owner_code, u_owner.role as owner_role,
@@ -145,18 +158,41 @@ export async function GET(req: NextRequest) {
       `;
     }
 
-    // Multi-status filtering
+    // Multi-status filtering (gracefully include legacy demo_scheduled/demo_completed during rollout)
     if (statusParam && statusParam !== 'all') {
       const activeStatuses = statusParam.split(',').map((s) => s.trim().toLowerCase()).filter(Boolean);
       if (activeStatuses.length > 0) {
-        leads = leads.filter((l: any) => activeStatuses.includes((l.status || '').toLowerCase()));
+        leads = leads.filter((l: any) => {
+          let eff = (l.status || '').toLowerCase();
+          if (eff === 'demo_scheduled') eff = l.manager_id ? 'assigned' : 'unassigned';
+          if (eff === 'demo_completed') eff = l.manager_id ? 'in_discussion' : 'unassigned';
+          return activeStatuses.includes(eff) || activeStatuses.includes((l.status || '').toLowerCase());
+        });
       }
+    }
+
+    // Demo status & urgency filtering
+    if (demoFilter && demoFilter !== 'all') {
+      leads = leads.filter((l: any) => {
+        const effDemo = resolveEffectiveDemoStatus(l.demo_status, l.status, Boolean(l.preferred_slot_date));
+        if (demoFilter === 'overdue') {
+          return isDemoOverdue(l.preferred_slot_date, l.preferred_slot_time, effDemo, l.status);
+        }
+        if (demoFilter === 'upcoming') {
+          return isDemoUpcomingIST(l.preferred_slot_date, l.preferred_slot_time, effDemo, l.status);
+        }
+        if (demoFilter === 'today') {
+          return isDemoTodayIST(l.preferred_slot_date, effDemo);
+        }
+        return effDemo === demoFilter;
+      });
     }
 
     // Comprehensive search covering all fields collected in create lead form + owner and manager
     if (search) {
       leads = leads.filter((l: any) => {
         const matchField = (val?: string | null) => (val ? val.toLowerCase().includes(search) : false);
+        const effDemo = resolveEffectiveDemoStatus(l.demo_status, l.status, Boolean(l.preferred_slot_date));
 
         return (
           matchField(l.lead_code) ||
@@ -180,8 +216,10 @@ export async function GET(req: NextRequest) {
           matchField(l.additional_contact_phone) ||
           matchField(l.additional_contact_email) ||
           matchField(l.decision_flow) ||
+          matchField(toSlotDateKey(l.preferred_slot_date)) ||
           matchField(l.preferred_slot_time) ||
           matchField(l.preferred_slot_mode) ||
+          matchField(effDemo) ||
           matchField(l.expected_start_date) ||
           matchField(l.additional_details) ||
           matchField(l.owner_name) ||
@@ -201,6 +239,14 @@ export async function GET(req: NextRequest) {
       const bUpdated = new Date(b.updated_at || b.created_at).getTime();
 
       switch (sortBy) {
+        case 'demo_asc': {
+          const cmp = compareDemoSlots(a.preferred_slot_date, a.preferred_slot_time, b.preferred_slot_date, b.preferred_slot_time, 'asc');
+          return cmp !== 0 ? cmp : bCreated - aCreated;
+        }
+        case 'demo_desc': {
+          const cmp = compareDemoSlots(a.preferred_slot_date, a.preferred_slot_time, b.preferred_slot_date, b.preferred_slot_time, 'desc');
+          return cmp !== 0 ? cmp : bCreated - aCreated;
+        }
         case 'created_asc':
           return aCreated - bCreated;
         case 'updated_desc':
@@ -215,6 +261,7 @@ export async function GET(req: NextRequest) {
 
     return NextResponse.json({ leads });
   } catch (err: any) {
+    console.error('Error in GET /api/leads:', err);
     return NextResponse.json({ error: err.message || 'Failed to fetch leads' }, { status: 500 });
   }
 }
@@ -259,6 +306,7 @@ export async function POST(req: NextRequest) {
       preferred_slot_date,
       preferred_slot_time,
       preferred_slot_mode,
+      demo_meet_url,
       expected_start_date,
       additional_details,
       deal_value,
@@ -292,6 +340,7 @@ export async function POST(req: NextRequest) {
         const key = rf.field_key;
         if (Boolean(dm_same_as_spoc) && key.startsWith('dm_')) continue;
         if (key.startsWith('additional_contact_') && !additional_contact_name && !additional_contact_phone) continue;
+        if (key === 'demo_meet_url' && preferred_slot_mode !== 'Virtual Meet') continue;
         const val = (body as any)[key];
         if (val === undefined || val === null || String(val).trim() === '') {
           return NextResponse.json({ error: `${rf.label} is required.` }, { status: 400 });
@@ -312,8 +361,28 @@ export async function POST(req: NextRequest) {
     const finalCurrentErp = ['yes', 'no', 'unsure'].includes(rawErp) ? rawErp : 'unsure';
 
     const rawMode = preferred_slot_mode ? String(preferred_slot_mode).trim() : null;
-    const validModes = ['Phone/WhatsApp Call', 'Virtual Meet', 'Unsure', 'Call', 'Meeting', 'Other'];
+    const validModes: readonly string[] = VALID_DEMO_MODES;
     const finalSlotMode = rawMode && validModes.includes(rawMode) ? rawMode : null;
+    const rawMeetUrl =
+      finalSlotMode === 'Virtual Meet' && demo_meet_url && String(demo_meet_url).trim()
+        ? String(demo_meet_url).trim()
+        : null;
+    const finalMeetUrl = rawMeetUrl ? sanitizeHttpUrl(rawMeetUrl) : null;
+    if (rawMeetUrl && !finalMeetUrl) {
+      return NextResponse.json(
+        { error: 'Demo Meeting URL must be a valid link starting with http:// or https://.' },
+        { status: 400 }
+      );
+    }
+
+    if (preferred_slot_time && String(preferred_slot_time).trim() && (!preferred_slot_date || !String(preferred_slot_date).trim())) {
+      return NextResponse.json({ error: 'Please select a Demo Slot Date when specifying a Demo Time.' }, { status: 400 });
+    }
+
+    const hasDemoSlot = Boolean(preferred_slot_date && String(preferred_slot_date).trim());
+    const initialDemoStatus = hasDemoSlot ? 'scheduled' : 'not_scheduled';
+    const demoUpdatedAt = hasDemoSlot ? new Date().toISOString() : null;
+    const demoUpdatedBy = hasDemoSlot ? user.id : null;
 
 
     // 1. Robust Duplicate Detection Check
@@ -374,7 +443,9 @@ export async function POST(req: NextRequest) {
         spoc_name, spoc_role, spoc_phone, spoc_email,
         dm_same_as_spoc, dm_name, dm_role, dm_phone, dm_email,
         additional_contact_name, additional_contact_role, additional_contact_phone, additional_contact_email,
-        decision_flow, preferred_slot_date, preferred_slot_time, preferred_slot_mode, expected_start_date, additional_details,
+        decision_flow, preferred_slot_date, preferred_slot_time, preferred_slot_mode,
+        demo_meet_url, demo_status, demo_updated_at, demo_updated_by,
+        expected_start_date, additional_details,
         status, deal_value, is_duplicate, duplicate_of_lead_id
       ) VALUES (
         ${leadCode}, ${user.id}, ${resolvedPromoterId}, ${initialManagerId}, ${source_enquiry_id || null},
@@ -383,7 +454,9 @@ export async function POST(req: NextRequest) {
         ${spoc_name.trim()}, ${spoc_role ? spoc_role.trim() : 'SPOC'}, ${cleanSpocPhone}, ${normalizedSpocEmail},
         ${Boolean(dm_same_as_spoc)}, ${finalDmName.trim()}, ${finalDmRole ? finalDmRole.trim() : 'Decision Maker'}, ${finalDmPhone}, ${finalDmEmail},
         ${additional_contact_name || null}, ${additional_contact_role || null}, ${additional_contact_phone || null}, ${additional_contact_email || null},
-        ${decision_flow || null}, ${preferred_slot_date || null}, ${preferred_slot_time || null}, ${finalSlotMode}, ${expected_start_date || null}, ${additional_details || null},
+        ${decision_flow || null}, ${preferred_slot_date || null}, ${preferred_slot_time || null}, ${finalSlotMode},
+        ${finalMeetUrl}, ${initialDemoStatus}, ${demoUpdatedAt}, ${demoUpdatedBy},
+        ${expected_start_date || null}, ${additional_details || null},
         ${initialStatus}, ${deal_value ? parseFloat(deal_value) : 0.00}, ${isDuplicate}, ${duplicateOfLeadId}
       )
       RETURNING *
@@ -415,8 +488,27 @@ export async function POST(req: NextRequest) {
           is_duplicate: isDuplicate,
           duplicate_of: existingMatch.length > 0 ? existingMatch[0].lead_code : null,
           from_enquiry: Boolean(source_enquiry_id),
+          demo_status: initialDemoStatus,
+          demo_slot_date: preferred_slot_date || null,
+          demo_slot_time: preferred_slot_time || null,
+          demo_slot_mode: finalSlotMode,
         })})
       `;
+
+      if (hasDemoSlot) {
+        await sql`
+          INSERT INTO audit_logs (record_type, record_id, actor_id, actor_name, action, metadata)
+          VALUES ('lead', ${newLead.id}, ${user.id}, ${user.name}, 'demo_scheduled', ${JSON.stringify({
+            lead_code: leadCode,
+            to: {
+              date: preferred_slot_date || null,
+              time: preferred_slot_time || null,
+              mode: finalSlotMode,
+              meet_url: finalMeetUrl,
+            },
+          })})
+        `;
+      }
     } catch (auditErr) {
       console.warn('Failed to write audit log for lead creation:', auditErr);
     }

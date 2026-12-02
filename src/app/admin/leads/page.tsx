@@ -4,8 +4,9 @@ import React, { useState, useEffect, useMemo } from 'react';
 import LeadDetailModal from '@/components/LeadDetailModal';
 import CreateLeadModal from '@/components/CreateLeadModal';
 import LeadTableControls from '@/components/LeadTableControls';
-import { formatSlotDate, formatSlotTime, getSlotModeIcon } from '@/lib/slotFormat';
-import { getStatusMeta, ALL_STATUS_IDS } from '@/lib/leadStatuses';
+import DemoSlotCell from '@/components/DemoSlotCell';
+import { compareDemoSlots } from '@/lib/slotFormat';
+import { getStatusMeta, ALL_STATUS_IDS, sanitizeSavedStatuses } from '@/lib/leadStatuses';
 import { usePipelineAutoSync } from '@/hooks/usePipelineAutoSync';
 
 interface Lead {
@@ -33,6 +34,8 @@ interface Lead {
   preferred_slot_date?: string | null;
   preferred_slot_time?: string | null;
   preferred_slot_mode?: string | null;
+  demo_meet_url?: string | null;
+  demo_status?: string | null;
   created_at: string;
   updated_at?: string;
 }
@@ -44,17 +47,9 @@ export default function AdminLeadsPage() {
   const [currentUser, setCurrentUser] = useState<any>(null);
   type AdminTabType = 'all' | 'duplicates' | 'unassigned' | 'won' | 'lost';
   
-  // Initialize state directly from URL and sessionStorage to avoid double fetch and hydration flickers
-  const [tabFilter, setTabFilterState] = useState<AdminTabType>(() => {
-    if (typeof window !== 'undefined') {
-      try {
-        const paramTab = new URLSearchParams(window.location.search).get('tab') as AdminTabType;
-        const validTabs: AdminTabType[] = ['all', 'duplicates', 'unassigned', 'won', 'lost'];
-        if (paramTab && validTabs.includes(paramTab)) return paramTab;
-      } catch {}
-    }
-    return 'all';
-  });
+  // Deterministic initial state for SSR/CSR hydration parity; hydrate URL tab & sessionStorage after mount
+  const [tabFilter, setTabFilterState] = useState<AdminTabType>('all');
+  const [prefsHydrated, setPrefsHydrated] = useState(false);
 
   const setTabFilter = (tab: AdminTabType) => {
     setTabFilterState(tab);
@@ -64,34 +59,34 @@ export default function AdminLeadsPage() {
       window.history.replaceState(null, '', url.toString());
     }
   };
-  
-  // Search, Status Filter & Sorting State with synchronous sessionStorage initialization
-  const [search, setSearch] = useState<string>(() => {
-    if (typeof window !== 'undefined') {
-      try { return sessionStorage.getItem('admin_leads_search') || ''; } catch {}
-    }
-    return '';
-  });
 
-  const [selectedStatuses, setSelectedStatuses] = useState<string[]>(() => {
-    if (typeof window !== 'undefined') {
-      try {
-        const saved = sessionStorage.getItem('admin_leads_statuses');
-        if (saved) {
-          const parsed = JSON.parse(saved);
-          if (Array.isArray(parsed) && parsed.length > 0) return parsed;
-        }
-      } catch {}
-    }
-    return ALL_STATUS_IDS;
-  });
+  // Search, Status Filter & Sorting State (hydrated safely on mount)
+  const [search, setSearch] = useState<string>('');
+  const [selectedStatuses, setSelectedStatuses] = useState<string[]>(ALL_STATUS_IDS);
+  const [demoFilter, setDemoFilter] = useState<string>('all');
+  const [sortBy, setSortBy] = useState<string>('created_desc');
 
-  const [sortBy, setSortBy] = useState<string>(() => {
-    if (typeof window !== 'undefined') {
-      try { return sessionStorage.getItem('admin_leads_sort') || 'created_desc'; } catch {}
-    }
-    return 'created_desc';
-  });
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    try {
+      const paramTab = new URLSearchParams(window.location.search).get('tab') as AdminTabType;
+      const validTabs: AdminTabType[] = ['all', 'duplicates', 'unassigned', 'won', 'lost'];
+      if (paramTab && validTabs.includes(paramTab)) {
+        setTabFilterState(paramTab);
+      }
+      const savedSearch = sessionStorage.getItem('admin_leads_search');
+      if (savedSearch) setSearch(savedSearch);
+
+      const savedStatuses = sessionStorage.getItem('admin_leads_statuses');
+      if (savedStatuses) {
+        setSelectedStatuses(sanitizeSavedStatuses(JSON.parse(savedStatuses)));
+      }
+
+      const savedSort = sessionStorage.getItem('admin_leads_sort');
+      if (savedSort) setSortBy(savedSort);
+    } catch {}
+    setPrefsHydrated(true);
+  }, []);
 
   const [columnSort, setColumnSort] = useState<{ column: string; direction: 'asc' | 'desc' } | null>(null);
 
@@ -100,16 +95,15 @@ export default function AdminLeadsPage() {
   const [availableManagers, setAvailableManagers] = useState<any[]>([]);
   const [toastMsg, setToastMsg] = useState('');
 
-  // Persist filter preferences
+  // Persist filter preferences only after mount hydration
   useEffect(() => {
-    if (typeof window !== 'undefined') {
-      try {
-        sessionStorage.setItem('admin_leads_search', search);
-        sessionStorage.setItem('admin_leads_statuses', JSON.stringify(selectedStatuses));
-        sessionStorage.setItem('admin_leads_sort', sortBy);
-      } catch {}
-    }
-  }, [search, selectedStatuses, sortBy]);
+    if (!prefsHydrated || typeof window === 'undefined') return;
+    try {
+      sessionStorage.setItem('admin_leads_search', search);
+      sessionStorage.setItem('admin_leads_statuses', JSON.stringify(selectedStatuses));
+      sessionStorage.setItem('admin_leads_sort', sortBy);
+    } catch {}
+  }, [prefsHydrated, search, selectedStatuses, sortBy]);
 
   const fetchLeads = async () => {
     try {
@@ -119,7 +113,7 @@ export default function AdminLeadsPage() {
         setIsSyncing(true);
       }
 
-      if (selectedStatuses.length === 0) {
+      if (tabFilter !== 'unassigned' && selectedStatuses.length === 0) {
         setLeads([]);
         setIsInitialLoading(false);
         setIsSyncing(false);
@@ -127,9 +121,10 @@ export default function AdminLeadsPage() {
       }
       const params = new URLSearchParams();
       if (search.trim()) params.append('search', search.trim());
-      if (selectedStatuses.length < ALL_STATUS_IDS.length) {
+      if (tabFilter !== 'unassigned' && selectedStatuses.length < ALL_STATUS_IDS.length) {
         params.append('statuses', selectedStatuses.join(','));
       }
+      if (tabFilter !== 'unassigned' && demoFilter !== 'all') params.append('demo_filter', demoFilter);
       params.append('sort_by', sortBy);
 
       const res = await fetch(`/api/leads?${params.toString()}`);
@@ -158,11 +153,12 @@ export default function AdminLeadsPage() {
   }, []);
 
   useEffect(() => {
+    if (!prefsHydrated) return;
     const timer = setTimeout(() => {
       fetchLeads();
     }, 200);
     return () => clearTimeout(timer);
-  }, [search, selectedStatuses, sortBy]);
+  }, [prefsHydrated, tabFilter, search, selectedStatuses, demoFilter, sortBy]);
 
   // Tab Filtering
   let tabFilteredLeads = leads;
@@ -196,9 +192,7 @@ export default function AdminLeadsPage() {
         return (aVal - bVal) * modifier;
       }
       if (column === 'slot') {
-        const aSlot = a.preferred_slot_date || '';
-        const bSlot = b.preferred_slot_date || '';
-        return aSlot.localeCompare(bSlot) * modifier;
+        return compareDemoSlots(a.preferred_slot_date, a.preferred_slot_time, b.preferred_slot_date, b.preferred_slot_time, direction);
       }
       if (column === 'status') {
         return (a.status || '').localeCompare(b.status || '') * modifier;
@@ -231,6 +225,7 @@ export default function AdminLeadsPage() {
   const handleClearAll = () => {
     setSearch('');
     setSelectedStatuses(ALL_STATUS_IDS);
+    setDemoFilter('all');
     setSortBy('created_desc');
     setColumnSort(null);
     setTabFilter('all');
@@ -359,12 +354,14 @@ export default function AdminLeadsPage() {
         </div>
       </div>
 
-      {/* Reusable Lead Table Controls (Search, Status Checkboxes, Sort Dropdown, Clear All) */}
+      {/* Reusable Lead Table Controls (Search, Status Checkboxes, Demo Filter, Sort Dropdown, Clear All) */}
       <LeadTableControls
         search={search}
         onSearchChange={setSearch}
         selectedStatuses={selectedStatuses}
         onStatusesChange={setSelectedStatuses}
+        demoFilter={demoFilter}
+        onDemoFilterChange={setDemoFilter}
         sortBy={sortBy}
         onSortChange={setSortBy}
         onClearAll={handleClearAll}
@@ -372,6 +369,7 @@ export default function AdminLeadsPage() {
         totalCount={leads.length}
         filteredCount={filteredLeads.length}
         showStatusFilter={tabFilter !== 'unassigned'}
+        showDemoFilter={tabFilter !== 'unassigned'}
       />
 
       {/* Leads Table */}
@@ -412,9 +410,9 @@ export default function AdminLeadsPage() {
                 <th
                   onClick={() => handleToggleColumnSort('slot')}
                   className="enterprise-th sortable"
-                  title="Click to sort by Connect Slot"
+                  title="Click to sort by Demo Slot"
                 >
-                  Connect Slot {columnSort?.column === 'slot' ? (columnSort.direction === 'asc' ? '▲' : '▼') : '↕'}
+                  Demo Slot & Status {columnSort?.column === 'slot' ? (columnSort.direction === 'asc' ? '▲' : '▼') : '↕'}
                 </th>
                 <th
                   onClick={() => handleToggleColumnSort('owner')}
@@ -519,21 +517,9 @@ export default function AdminLeadsPage() {
                         })()}
                       </td>
 
-                      {/* 5. Connect Slot */}
+                      {/* 5. Demo Slot & Status */}
                       <td className="enterprise-td">
-                        {lead.preferred_slot_date || lead.preferred_slot_time || lead.preferred_slot_mode ? (
-                          <div>
-                            <div style={{ fontWeight: 600, color: 'var(--text-primary)', fontSize: '0.82rem' }}>
-                              {[formatSlotDate(lead.preferred_slot_date), formatSlotTime(lead.preferred_slot_time)].filter(Boolean).join(' • ') || 'Flexible'}
-                            </div>
-                            <div style={{ fontSize: '0.74rem', color: 'var(--text-secondary)', marginTop: '2px', display: 'flex', alignItems: 'center', gap: '5px' }}>
-                              <span>{getSlotModeIcon(lead.preferred_slot_mode)}</span>
-                              <span>{lead.preferred_slot_mode || 'Phone Call'}</span>
-                            </div>
-                          </div>
-                        ) : (
-                          <span style={{ color: 'var(--text-muted)', fontSize: '0.8rem' }}>— Not specified</span>
-                        )}
+                        <DemoSlotCell lead={lead} />
                       </td>
 
                       {/* 6. Lead Owner */}

@@ -19,12 +19,12 @@ export async function POST(
     const { id } = await params;
 
     // Concurrency-safe atomic grab:
-    // Only succeeds if the lead has no manager assigned yet
+    // Only succeeds if the lead has no manager assigned yet and is not already finalized (won/lost)
     const grabRes = await sql`
       UPDATE leads
       SET manager_id = ${user.id}, status = 'assigned', updated_at = NOW()
-      WHERE id = ${id} AND manager_id IS NULL
-      RETURNING id, lead_code, institute_name, status, manager_id
+      WHERE id = ${id} AND manager_id IS NULL AND status NOT IN ('won', 'lost')
+      RETURNING id, lead_code, institute_name, status, demo_status, manager_id
     `;
 
     if (grabRes.length === 0) {

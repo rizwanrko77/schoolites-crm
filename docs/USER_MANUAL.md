@@ -99,7 +99,10 @@ The Places Database module allows administrators to stage millions of potential 
 
 ## Actor 2: Pre-Sales Representative (`PS-xxx`)
 
-Pre-Sales representatives drive outbound prospect qualification, work cold data batches, handle inbound marketing enquiries, and convert qualified institutions into active pipeline leads.
+Pre-Sales representatives drive outbound prospect qualification, work cold data batches, handle inbound marketing enquiries, and convert qualified institutions into active pipeline leads. Navigation order in the left sidebar: **Dashboard ➔ Places Database ➔ My Generated Leads ➔ Inbound Enquiries ➔ Marketing Assets ➔ Business & Rewards**.
+
+### 3.0 Daily Dashboard Overview (`?tab=dashboard`)
+* Default landing view upon login showing your self-scoped KPI strip (Generated Leads, Active Pipeline, Deals Won & Conversion %, Inbound Enquiries, Cleared Rewards), Places Outreach Today (Worked Today IST, Unworked Queue alert, Today's Outcome chips), **Scheduled Demos** (defaulting to **Today**, switchable to **Upcoming**, **Overdue**, or **All**, clickable into Lead Details), **Scheduled Callbacks**, and 1-click portal shortcuts.
 
 ### 3.1 Your Unique Marketing Link
 * At the top of your workspace, find your personalized referral link:
@@ -112,33 +115,31 @@ Pre-Sales representatives drive outbound prospect qualification, work cold data 
   * Contains fresh institutional prospects allocated to you by Admin.
   * For each prospect card, review the school name, phone number, city, rating, and address.
   * Click the telephone icon to initiate your call.
-  * **Logging Call Outcomes**: Immediately update the status dropdown:
-    * `RNR`: Ringing No Response.
-    * `Switched Off`: Unreachable network.
-    * `Interested`: High potential prospect.
-    * `Contact Later`: Schedule a specific callback date and time.
-    * `Following Up`: Ongoing dialogue.
-    * `Not Interested`: Institution rejected outreach.
-    * `Not Relevant`: Non-school, coaching center, duplicate, or irrelevant business.
-  * Any status update automatically moves the prospect into your **Assigned Database** pipeline tab, keeping your "New Data" queue focused on uncalled schools.
+  * **Logging Call Outcomes**: Update the status dropdown located alongside the **📝 Notes** button at the bottom-left of each prospect card:
+    * `New`, `RNR`, `Switched Off`: Updates immediately in-place with one click.
+    * `Interested`, `Following Up`, `Has Own ERP`, `Has 3rd Party ERP`, `Not Interested`, `Not Relevant`: Opens a quick prompt modal to attach an optional Personal Note.
+    * `Callback Scheduled`: Opens a prompt modal with both an optional Callback Date/Time picker and an optional Personal Note.
+  * Any status update automatically moves the prospect into your **Active Pipeline** tab without reloading the list, and keeps metrics synced in-place.
   * **Requesting New Batches**: When your remaining uncalled records reach **10 or fewer**, a prominent alert activates: **⚡ Request More Data**. Click the button, specify your preferred city and requested batch size, and submit.
-* **Tab 2: "Assigned Database" (Outreach Pipeline)**:
-  * Tracks every school you have contacted, filtered by outcome.
-  * Use the search bar to locate specific schools or callback dates.
-* **Inspecting Prospects & Converting to Lead**:
-  * Click **🔍 Inspect** on any card to slide out the metadata drawer (full address, rating count, website, Google Maps link, and chronological notes history).
-  * When a school expresses genuine interest in adopting Schoolites ERP, click **Convert to Lead ↗**.
-  * The system opens the Lead Creation modal with the school name, phone, and city pre-filled. Enter the SPOC and Decision Maker info, then click **Submit Lead to Pipeline**.
-  * The prospect is tagged `converted_to_lead` with your new Lead Code (`[LD-xxxx]`), and you are permanently attributed as the **Lead Owner** (eligible for your 10% commission upon closure).
+* **Tab 2: "Active Pipeline" (Outreach Pipeline)**:
+  * Tracks every school you have contacted, filtered by outcome, with `50`-per-page **Load More Prospects** pagination for fast loading on any connection.
+  * Use the search bar to locate specific schools or phone numbers.
+* **Inspecting Prospects & Personal Notes**:
+  * Click **🔍 Inspect** (bottom-right of any card) to open the centered Prospect Details Modal showing full address, contact numbers, Google rating, operating hours, sourcing metadata, converted lead/demo info, plus inline Status and Personal Notes controls.
+  * Click **📝 Notes** (on the card or inside Inspect) to open the **Personal Notes** modal—write a new note at the top and review chronological history below (newest first, with IST timestamps and linked status badges). Personal Notes are strictly private to you (assigned owner) and Administrators.
+  * When a school expresses genuine interest in adopting Schoolites ERP, click **🎯 Convert to Lead ↗** to open Lead Creation with pre-filled details (including `Current ERP = Yes` if previously marked `Has Own ERP` or `Has 3rd Party ERP`).
 
 ### 3.3 Inbound Enquiries & Shared Promoter Pool
 * **Direct Inbound**: Enquiries submitted on your `/e/PS-xxx` link appear in your queue. Call the contact person, qualify their requirements, and click **Convert to Lead**.
 * **Promoter Enquiries Pool**: Browse unassigned enquiries generated by Affiliate Promoters. Click **Claim & Convert** to verify the school and originate a company lead.
 
-### 3.4 Direct Lead Creation
+### 3.4 Direct Lead Creation & Demo Scheduling
 * Click **+ Create Lead** in the header to enter an opportunity directly.
-* Complete the 3-section form: *Institution Info*, *Contact Information* (SPOC, Decision Maker, ERP Head), and *Decision Flow & Preferred Connect Slot*.
+* Complete the 3-section form: *Institution & Organization Details*, *Key Stakeholder Matrix* (SPOC, Decision Maker, Additional Contact), and *Demo Slot & Pipeline Context*.
+* **Demo Slot & Meeting URL**: Enter the **Demo Slot Date**, **Demo Slot Time (IST)**, **Demo Mode** (`Virtual Meet`, `Phone/WhatsApp Call`, `In-Person Visit`, or `Unsure`), and (when `Virtual Meet` is selected) paste the full-width **Demo Meeting URL** (`https://...`).
+* **Student Strength**: No default option is pre-selected — pick the institution's student strength explicitly before submitting.
 * *Draft Persistence*: In-progress form entries are automatically saved to your browser. If you close the modal accidentally, reopening it restores your draft. Click **Clear Form** if you wish to reset.
+* **Managing Demos After Creation**: On **My Generated Leads** (and **Demo Scheduled** in Places DB / **Inbound Enquiries**), Lead Owners can inspect Demo Status (`📅 Scheduled`, `🔄 Rescheduled`, `🔁 Follow-up Demo`, `✅ Completed`, `❌ Cancelled`), spot `⏰ Overdue` reminders, and **Reschedule** or **Cancel** demos (with a mandatory reason logged to Audit Timeline & Global Remarks). Only Business Relations Closers or Admins can mark a demo Completed.
 
 ### 3.5 Tracking Earnings (`?tab=business`)
 * View all your self-created leads that have been closed as `Won` by the Business Relations team.
@@ -170,20 +171,24 @@ Referral Partners are external trusted advisors, education consultants, or partn
 
 Business Relations representatives are full-cycle closers responsible for claiming leads, conducting product demonstrations, commercial negotiations, signing client contracts, and closing deals.
 
-### 5.1 Section 1: Global Pipeline
+### 5.1 Section 1: Dashboard & Global Pipeline
+* **🏠 Dashboard (`?tab=dashboard`)**: Default landing view on login displaying quick action cards (`⚡ Unassigned Pool`, `🎯 Assigned to Me`, `🏆 Won Deals & Rewards`) alongside **My Scheduled Demos** (defaulting to **Today (IST)**, toggleable to **Upcoming**, **Overdue**, or **All**, clickable directly into Lead Details).
 * **⚡ Unassigned Pool**:
   * Displays company leads originated by Pre-Sales, Referral Partners, and Inbound Marketing that have not yet been assigned a manager.
-  * Review the school size, current ERP brand, and preferred connect slot.
-  * Click **⚡ Grab Lead** to claim the opportunity. The system executes an atomic database lock to prevent race conditions. Once claimed, the lead transfers exclusively into your active portfolio.
+  * Review the school size, current ERP brand, and scheduled **Demo Slot** (sort chronologically via **`Demo Date: Earliest First`** / **`Latest First`** to claim urgent demos first).
+  * Click any lead row to inspect details and **Global Remarks**, then click **⚡ Grab Lead** inside the table row or detail modal. The system executes an atomic database lock to prevent race conditions and unlocks **Personal Notes** once the lead is claimed into your active portfolio.
 * **🎯 Assigned to Me**:
-  * Your active closing portfolio. Progress deals through the 11-stage sales lifecycle:
-    `Assigned ➔ Demo Scheduled ➔ Demo Completed ➔ In Discussion ➔ Following Up ➔ Proposal Sent ➔ Onboarding Initiated ➔ Onboarding Completed ➔ Won 🏆 / Lost ❌`.
-  * **Stage Transition Confirmation**: Changing the stage triggers a confirmation modal displaying before-and-after stage chips.
-  * **Dual-Tier Notes Architecture**:
-    * **Private Notes**: Confidential internal notes only readable by you and system Admins.
-    * **Global Remarks**: Public updates visible to the originating Pre-Sales rep or Referral Partner to keep them informed on deal progress.
-    * **Handover Notes**: If you take over a lead previously worked by another BR rep, their historical notes appear highlighted with an amber handover badge for seamless continuity.
-  * **Safe Reassignment**: Need to transfer a lead to another closer? Click **Reassign ⇄**, select an active BR colleague, and confirm. All your historical notes are preserved for their review.
+  * Your active closing portfolio. Progress deals through the **9-stage sales lifecycle**:
+    `Assigned ➔ In Discussion ➔ Following Up ➔ Proposal Sent ➔ Onboarding Initiated ➔ Onboarding Completed ➔ Won 🏆 / Lost ❌`.
+  * **Demo Slot Execution & Follow-up Demos**:
+    * Demo tracking runs independently of stage statuses via the **`Demo:`** filter (`Today's Demos (IST)`, `Upcoming Demos`, `Overdue Demos`, `Demo Scheduled`, `Demo Rescheduled`, `Follow-up Demo`, `Demo Completed`, `Demo Cancelled`, `Not Scheduled`).
+    * **✅ Mark Demo Completed**: Stamps the exact completion date & time in IST (`demo_completed_at`), logs optional outcome notes to Global Remarks & Audit Timeline, and automatically advances `Assigned` leads into **`In Discussion`**.
+    * **🔄 Reschedule / ❌ Cancel Demo**: Changing an upcoming demo requires a reason (automatically posted to Global Remarks and Audit Timeline). Cancelling a demo leaves the lead open in its pipeline stage so it can be rescheduled later.
+    * **🔁 Schedule Follow-up Demo**: When rescheduling a demo that was previously completed, the system marks the new session as **`🔁 Follow-up Demo`** and keeps **`✓ Prior demo completed on ...`** visible so initial vs. follow-up sessions remain clearly distinguishable in the Demo card, Global Remarks, and Audit Timeline.
+  * **Stage Transition Confirmation & Reassign ⇄**: Changing the stage triggers a confirmation modal displaying before-and-after stage chips. Once a lead advances past `Assigned`, BR closers transfer opportunities via **Reassign ⇄** (selecting an active BR colleague) rather than resetting stages back to `Unassigned` or `Assigned` (only Admins can return leads to the Unassigned Pool).
+  * **Dual-Tier Notes Architecture (Newest First)**:
+    * **Personal Notes**: Private working notes visible only to you, subsequent assigned BR closers on handover, Lead Owners (their own notes), and system Admins. (Hidden when viewing unclaimed leads in the Unassigned Pool.)
+    * **Global Remarks**: Shared updates visible to the whole team, including automatic system summaries for Demo reschedules, cancellations, completions, and follow-up schedules—always ordered newest at the top.
 * **🌐 All Leads Directory**: Company-wide view for visibility across all organizational opportunities.
 
 ### 5.2 Winning a Deal, Contracts & Milestone Invoicing
@@ -236,7 +241,9 @@ Affiliate Promoters are traffic generators and community advocates who promote S
 | **Places DB: Search & CSV Ingestion**| ✅ Full | ❌ None | ❌ None | ❌ None | ❌ None |
 | **Places DB: Calling & Outreach** | ✅ Full | ❌ None | ✅ (If enabled)| ✅ (If enabled)| ❌ None |
 | **Claim Leads from Unassigned Pool** | ✅ Full | ✅ Full (Atomic Grab)| ❌ None | ❌ None | ❌ None |
-| **Progress Pipeline Stages (11 Stages)**| ✅ Full | ✅ (Assigned leads) | ❌ Read Only | ❌ Read Only | ❌ Read Only |
+| **Progress Pipeline Stages (9 Stages)**| ✅ Full | ✅ Forward / Advance | ❌ Read Only | ❌ Read Only | ❌ Read Only |
+| **Demo Reschedule / Cancel / Follow-up**| ✅ Full | ✅ (Assigned leads) | ✅ (Own leads) | ✅ (Own leads) | ❌ None |
+| **Mark Demo Completed** | ✅ Full | ✅ (Assigned leads) | ❌ None | ❌ None | ❌ None |
 | **Client Contracts & Invoicing** | ✅ Full | ✅ Full | ❌ None | ❌ None | ❌ None |
 | **Commission Payout Clearances (UTR)** | ✅ Full | ❌ None | ❌ None | ❌ None | ❌ None |
 | **Inbound Enquiries & Link Sharing** | ❌ N/A | ✅ `/e/BR-xxx` | ✅ `/e/PS-xxx` | ✅ `/e/REF-xxx` | ✅ `/e/PM-xxx` |
@@ -259,9 +266,9 @@ Affiliate Promoters are traffic generators and community advocates who promote S
 
 ### 8.3 Pre-Sales & Referral Partner Outreach Workspace (`/presales`, `/referral`)
 * **Outreach Status Breakdown**: Open the **Outreach Status** filter dropdown to view live lead counts across every status (e.g. *Interested (5)*, *Not Interested (14)*, *Callback Scheduled (8)*, *Converted to Lead (7)*).
-* **Updating Lead Stage**: Change the school's stage using the **Status** dropdown on each card. It contains call outcomes (`New`, `RNR`, `Switched Off`, `Interested`, `Following Up`, `Callback Scheduled`, `Not Interested`, `Not Relevant`).
-* **Converting to CRM Lead**: Converting a school into a CRM Lead requires genuine prospect qualification (SPOC Name, verified Phone, Decision Maker, Student Strength, ERP, Connect Slot). Click the green **`🎯 Convert to Lead ↗`** button on the card to open the lead creation form. Once converted, the card locks into a finalized state displaying `🎯 Converted to Lead [LD-xxxx]`, preventing accidental downgrades.
-* **Adding Notes & Scheduling Callbacks**: Click the **📝 Notes** button on any card to reveal the notes text field and callback scheduler. If notes were previously entered, the button highlights with *Notes (Saved)*. Choosing *Callback Scheduled* in the status dropdown automatically opens the callback scheduler.
+* **Updating Lead Stage**: Change the school's stage using the **Status** dropdown next to **📝 Notes** on each card (`New`, `RNR`, `Switched Off`, `Interested`, `Following Up`, `Callback Scheduled`, `Has Own ERP`, `Has 3rd Party ERP`, `Not Interested`, `Not Relevant`).
+* **Converting to CRM Lead**: Converting a school into a CRM Lead requires genuine prospect qualification (SPOC Name, verified Phone, Decision Maker, Student Strength, ERP, Demo Slot). Click the green **`🎯 Convert to Lead ↗`** button on the card or inside the **🔍 Inspect** modal to open the lead creation form. Once converted, the card locks into a finalized state displaying `🎯 Converted to Lead [LD-xxxx]` along with the live Demo status pill (`📅 Demo Scheduled`, `🔁 Follow-up Demo`, `✅ Demo Completed`, etc.), preventing accidental downgrades. Filter converted records with active upcoming demos using the **Demo Scheduled** status filter.
+* **Adding Personal Notes & Optional Callbacks**: Click **📝 Notes** on any card or inside **🔍 Inspect** to open the **Personal Notes** modal—enter new notes at the top and review timestamped history (newest on top, with status badges where logged). Changing status to `Callback Scheduled` prompts optionally for both Callback Date/Time and a Personal Note.
 
 ### 8.4 Lead Details Inspection & School Metadata
 * **Website, Maps, and Rating Header Badges**: When clicking to inspect any lead in `/admin/leads`, `/admin/business`, `/presales`, or `/referral`, direct pills for `🌐 Website ↗`, `🗺️ Maps ↗`, and `★ Google Rating` appear directly next to the school name for immediate 1-click access.

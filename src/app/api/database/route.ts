@@ -1,7 +1,54 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { getSessionUser } from '@/lib/auth';
 import { sql } from '@/lib/db';
+import { VALID_PATCH_OUTREACH_STATUSES } from '@/lib/placeStatuses';
 import { containsPattern, pushParam, type SqlValue } from '@/lib/queryParams';
+
+async function fetchActorMetrics(userId: string) {
+  const metricsRes = await sql`
+    SELECT
+      COUNT(*) FILTER (WHERE b.status IN ('new', 'fresh', 'unassigned', 'assigned'))::int as unworked_count,
+      COUNT(*) FILTER (WHERE b.status NOT IN ('fresh', 'unassigned', 'new', 'assigned', 'converted_to_lead'))::int as active_outreach_count,
+      COUNT(*) FILTER (WHERE b.status = 'converted_to_lead')::int as converted_count,
+      COUNT(*) FILTER (WHERE b.status = 'converted_to_lead' AND l.demo_status IN ('scheduled', 'rescheduled', 'followup_scheduled'))::int as demo_scheduled_count,
+      COUNT(*)::int as total_assigned,
+      COUNT(*) FILTER (WHERE b.status IN ('new', 'fresh', 'unassigned', 'assigned'))::int as new_count,
+      COUNT(*) FILTER (WHERE b.status = 'interested')::int as interested_count,
+      COUNT(*) FILTER (WHERE b.status IN ('contact_later', 'callback'))::int as contact_later_count,
+      COUNT(*) FILTER (WHERE b.status = 'following_up')::int as following_up_count,
+      COUNT(*) FILTER (WHERE b.status = 'rnr')::int as rnr_count,
+      COUNT(*) FILTER (WHERE b.status = 'switched_off')::int as switched_off_count,
+      COUNT(*) FILTER (WHERE b.status = 'has_own_erp')::int as has_own_erp_count,
+      COUNT(*) FILTER (WHERE b.status = 'has_3rd_party_erp')::int as has_3rd_party_erp_count,
+      COUNT(*) FILTER (WHERE b.status = 'not_interested')::int as not_interested_count,
+      COUNT(*) FILTER (WHERE b.status = 'not_relevant')::int as not_relevant_count
+    FROM db_businesses b
+    LEFT JOIN leads l ON b.converted_lead_id = l.id
+    WHERE b.assigned_to_user_id = ${userId};
+  `;
+
+  const m = (metricsRes && metricsRes[0]) || {};
+  return {
+    unworked_count: Number(m.unworked_count) || 0,
+    active_outreach_count: Number(m.active_outreach_count) || 0,
+    converted_count: Number(m.converted_count) || 0,
+    total_assigned: Number(m.total_assigned) || 0,
+    status_counts: {
+      new: Number(m.new_count) || 0,
+      interested: Number(m.interested_count) || 0,
+      contact_later: Number(m.contact_later_count) || 0,
+      following_up: Number(m.following_up_count) || 0,
+      rnr: Number(m.rnr_count) || 0,
+      switched_off: Number(m.switched_off_count) || 0,
+      has_own_erp: Number(m.has_own_erp_count) || 0,
+      has_3rd_party_erp: Number(m.has_3rd_party_erp_count) || 0,
+      not_interested: Number(m.not_interested_count) || 0,
+      not_relevant: Number(m.not_relevant_count) || 0,
+      demo_scheduled: Number(m.demo_scheduled_count) || 0,
+      converted_to_lead: Number(m.converted_count) || 0,
+    },
+  };
+}
 
 export async function GET(req: NextRequest) {
   try {
@@ -21,28 +68,14 @@ export async function GET(req: NextRequest) {
     const status = searchParams.get('status') || 'all';
     const city = searchParams.get('city') || 'all';
     const search = searchParams.get('search')?.trim().toLowerCase() || '';
-    const limitParam = parseInt(searchParams.get('limit') || '250', 10);
-    const limit = Math.min(Math.max(limitParam, 20), 500);
+    const parsedLimit = parseInt(searchParams.get('limit') || '50', 10);
+    const limit = Number.isFinite(parsedLimit) ? Math.min(Math.max(parsedLimit, 10), 200) : 50;
+    const parsedOffset = parseInt(searchParams.get('offset') || '0', 10);
+    const offset = Number.isFinite(parsedOffset) && parsedOffset > 0 ? parsedOffset : 0;
 
-    // Calculate queue metrics for the actor and pending batch request concurrently
-    const [metricsRes, pendingReqRes, citiesRes] = await Promise.all([
-      sql`
-        SELECT
-          COUNT(*) FILTER (WHERE status IN ('new', 'fresh', 'unassigned', 'assigned'))::int as unworked_count,
-          COUNT(*) FILTER (WHERE status NOT IN ('fresh', 'unassigned', 'new', 'assigned', 'converted_to_lead'))::int as active_outreach_count,
-          COUNT(*) FILTER (WHERE status = 'converted_to_lead')::int as converted_count,
-          COUNT(*)::int as total_assigned,
-          COUNT(*) FILTER (WHERE status IN ('new', 'fresh', 'unassigned', 'assigned'))::int as new_count,
-          COUNT(*) FILTER (WHERE status = 'interested')::int as interested_count,
-          COUNT(*) FILTER (WHERE status IN ('contact_later', 'callback'))::int as contact_later_count,
-          COUNT(*) FILTER (WHERE status = 'following_up')::int as following_up_count,
-          COUNT(*) FILTER (WHERE status = 'rnr')::int as rnr_count,
-          COUNT(*) FILTER (WHERE status = 'switched_off')::int as switched_off_count,
-          COUNT(*) FILTER (WHERE status = 'not_interested')::int as not_interested_count,
-          COUNT(*) FILTER (WHERE status = 'not_relevant')::int as not_relevant_count
-        FROM db_businesses
-        WHERE assigned_to_user_id = ${currentUser.id};
-      `,
+    // Fetch queue metrics, pending batch request, and cities concurrently
+    const [metricsData, pendingReqRes, citiesRes] = await Promise.all([
+      fetchActorMetrics(currentUser.id),
       sql`
         SELECT id, remaining_count, requested_count, preferred_city, status, created_at
         FROM db_pipeline_requests
@@ -68,6 +101,8 @@ export async function GET(req: NextRequest) {
       if (status !== 'all') {
         if (status === 'contact_later') {
           conditions.push(`b.status IN ('contact_later', 'callback')`);
+        } else if (status === 'demo_scheduled') {
+          conditions.push(`b.status = 'converted_to_lead' AND l.demo_status IN ('scheduled', 'rescheduled', 'followup_scheduled')`);
         } else {
           conditions.push(`b.status = ${pushParam(params, status)}`);
         }
@@ -79,6 +114,8 @@ export async function GET(req: NextRequest) {
           conditions.push(`b.status IN ('new', 'fresh', 'unassigned', 'assigned')`);
         } else if (status === 'contact_later') {
           conditions.push(`b.status IN ('contact_later', 'callback')`);
+        } else if (status === 'demo_scheduled') {
+          conditions.push(`b.status = 'converted_to_lead' AND l.demo_status IN ('scheduled', 'rescheduled', 'followup_scheduled')`);
         } else {
           conditions.push(`b.status = ${pushParam(params, status)}`);
         }
@@ -102,73 +139,94 @@ export async function GET(req: NextRequest) {
     }
 
     const whereClause = conditions.join(' AND ');
+    const countParams = [...params];
 
-    const records = await sql.query(`
-      SELECT 
-        b.id,
-        b.place_id,
-        b.name,
-        b.primary_phone,
-        b.alternative_phone,
-        b.website,
-        b.maps_url,
-        b.rating,
-        b.rating_count,
-        b.primary_type,
-        b.type_tags,
-        b.formatted_address,
-        b.street_address,
-        b.area,
-        b.city,
-        b.state,
-        b.postal_code,
-        b.country,
-        b.business_status,
-        b.regular_opening_hours,
-        b.search_keyword,
-        b.search_city,
-        b.search_area,
-        b.status,
-        b.assigned_to_user_id,
-        b.assigned_at,
-        b.last_contacted_at,
-        b.callback_at,
-        b.notes,
-        b.converted_lead_id,
-        b.created_at,
-        b.updated_at,
-        l.lead_code as converted_lead_code,
-        l.status as converted_lead_status
-      FROM db_businesses b
-      LEFT JOIN leads l ON b.converted_lead_id = l.id
-      WHERE ${whereClause}
-      ORDER BY 
-        CASE WHEN b.callback_at IS NOT NULL AND b.callback_at >= NOW() THEN 0 ELSE 1 END,
-        b.updated_at DESC
-      LIMIT ${limit}
-    `, params);
+    const notesUserParam = pushParam(params, currentUser.id);
+    const isAdminParam = pushParam(params, currentUser.role === 'admin');
+    const limitParamSql = pushParam(params, limit);
+    const offsetParamSql = pushParam(params, offset);
 
-    const m = (metricsRes && metricsRes[0]) || {};
-    const metricsData = {
-      unworked_count: Number(m.unworked_count) || 0,
-      active_outreach_count: Number(m.active_outreach_count) || 0,
-      converted_count: Number(m.converted_count) || 0,
-      total_assigned: Number(m.total_assigned) || 0,
-      status_counts: {
-        new: Number(m.new_count) || 0,
-        interested: Number(m.interested_count) || 0,
-        contact_later: Number(m.contact_later_count) || 0,
-        following_up: Number(m.following_up_count) || 0,
-        rnr: Number(m.rnr_count) || 0,
-        switched_off: Number(m.switched_off_count) || 0,
-        not_interested: Number(m.not_interested_count) || 0,
-        not_relevant: Number(m.not_relevant_count) || 0,
-        converted_to_lead: Number(m.converted_count) || 0,
-      },
-    };
+    const [countRes, records] = await Promise.all([
+      sql.query(
+        `
+        SELECT COUNT(*)::int as total_matching
+        FROM db_businesses b
+        LEFT JOIN leads l ON b.converted_lead_id = l.id
+        WHERE ${whereClause}
+        `,
+        countParams
+      ),
+      sql.query(
+        `
+        SELECT 
+          b.id,
+          b.place_id,
+          b.name,
+          b.primary_phone,
+          b.alternative_phone,
+          b.website,
+          b.maps_url,
+          b.rating,
+          b.rating_count,
+          b.primary_type,
+          b.type_tags,
+          b.formatted_address,
+          b.street_address,
+          b.area,
+          b.city,
+          b.state,
+          b.postal_code,
+          b.country,
+          b.business_status,
+          b.regular_opening_hours,
+          b.search_keyword,
+          b.search_city,
+          b.search_area,
+          b.status,
+          b.assigned_to_user_id,
+          b.assigned_at,
+          b.last_contacted_at,
+          b.callback_at,
+          b.notes,
+          b.converted_lead_id,
+          b.created_at,
+          b.updated_at,
+          l.lead_code as converted_lead_code,
+          l.status as converted_lead_status,
+          l.demo_status as converted_demo_status,
+          l.preferred_slot_date as converted_demo_date,
+          l.preferred_slot_time as converted_demo_time,
+          l.preferred_slot_mode as converted_demo_mode,
+          l.demo_meet_url as converted_demo_meet_url,
+          (
+            SELECT COUNT(*)::int
+            FROM record_notes rn
+            WHERE rn.record_type = 'db_record'
+              AND rn.record_id = b.id
+              AND (${isAdminParam}::boolean = TRUE OR (rn.visibility = 'personal' AND rn.author_id = ${notesUserParam}::uuid))
+          ) as notes_count
+        FROM db_businesses b
+        LEFT JOIN leads l ON b.converted_lead_id = l.id
+        WHERE ${whereClause}
+        ORDER BY 
+          CASE WHEN b.callback_at IS NOT NULL AND b.callback_at >= NOW() THEN 0 ELSE 1 END,
+          b.updated_at DESC
+        LIMIT ${limitParamSql} OFFSET ${offsetParamSql}
+        `,
+        params
+      ),
+    ]);
+
+    const totalMatching = Number(countRes[0]?.total_matching) || 0;
 
     return NextResponse.json({
       records,
+      pagination: {
+        total: totalMatching,
+        offset,
+        limit,
+        hasMore: offset + records.length < totalMatching,
+      },
       metrics: metricsData,
       pendingRequest: pendingReqRes[0] || null,
       cities: citiesRes.map((r: any) => r.city),
@@ -197,17 +255,7 @@ export async function PATCH(req: NextRequest) {
       return NextResponse.json({ error: 'place_id is required' }, { status: 400 });
     }
 
-    const validStatuses = [
-      'new',
-      'fresh',
-      'rnr',
-      'switched_off',
-      'interested',
-      'contact_later',
-      'not_interested',
-      'not_relevant',
-      'following_up',
-    ];
+    const validStatuses: readonly string[] = VALID_PATCH_OUTREACH_STATUSES;
 
     if (status && status === 'converted_to_lead') {
       return NextResponse.json(
@@ -220,9 +268,8 @@ export async function PATCH(req: NextRequest) {
       return NextResponse.json({ error: 'Invalid outreach status' }, { status: 400 });
     }
 
-    // Verify record is assigned to current user (unless admin)
     const existing = await sql`
-      SELECT id, place_id, name, status, notes, assigned_to_user_id, converted_lead_id 
+      SELECT id, place_id, name, status, notes, callback_at, assigned_to_user_id, converted_lead_id 
       FROM db_businesses 
       WHERE (id::text = ${place_id} OR place_id = ${place_id})
       LIMIT 1;
@@ -237,7 +284,6 @@ export async function PATCH(req: NextRequest) {
       return NextResponse.json({ error: 'You are not assigned to this record' }, { status: 403 });
     }
 
-    // Guardrail: prevent changing status away from converted_to_lead if already converted
     if ((place.status === 'converted_to_lead' || place.converted_lead_id) && status && status !== place.status && currentUser.role !== 'admin') {
       return NextResponse.json(
         { error: 'This school has already been converted to a CRM Lead. Its outreach status cannot be reverted.' },
@@ -247,18 +293,20 @@ export async function PATCH(req: NextRequest) {
 
     const oldStatus = place.status;
     const newStatus = (place.status === 'converted_to_lead' && currentUser.role !== 'admin') ? 'converted_to_lead' : (status || oldStatus);
-    const updatedNotes = notes !== undefined ? notes : place.notes;
-    let callbackTimestamp: string | null = null;
-    if (callback_at && typeof callback_at === 'string' && callback_at.trim()) {
-      try {
+    const trimmedIncomingNote = typeof notes === 'string' ? notes.trim() : '';
+    const updatedNotes = trimmedIncomingNote ? trimmedIncomingNote : place.notes;
+
+    let callbackTimestamp: string | null = place.callback_at || null;
+    if (callback_at !== undefined) {
+      if (callback_at && typeof callback_at === 'string' && callback_at.trim()) {
         const d = new Date(callback_at);
-        if (!isNaN(d.getTime())) {
-          callbackTimestamp = d.toISOString();
-        }
-      } catch {}
+        callbackTimestamp = !isNaN(d.getTime()) ? d.toISOString() : null;
+      } else {
+        callbackTimestamp = null;
+      }
     }
 
-    const updatedRes = await sql`
+    await sql`
       UPDATE db_businesses
       SET
         status = ${newStatus},
@@ -266,9 +314,16 @@ export async function PATCH(req: NextRequest) {
         callback_at = ${callbackTimestamp},
         last_contacted_at = NOW(),
         updated_at = NOW()
-      WHERE id = ${place.id}
-      RETURNING *;
+      WHERE id = ${place.id};
     `;
+
+    // Append to Personal Notes (record_notes) whenever a non-empty note is submitted
+    if (trimmedIncomingNote) {
+      await sql`
+        INSERT INTO record_notes (record_type, record_id, author_id, visibility, content, status_context)
+        VALUES ('db_record', ${place.id}, ${currentUser.id}, 'personal', ${trimmedIncomingNote}, ${status ? newStatus : null});
+      `;
+    }
 
     // Record audit trail
     await sql`
@@ -288,14 +343,42 @@ export async function PATCH(req: NextRequest) {
         ${newStatus !== oldStatus ? 'status_changed' : 'note_added'},
         ${oldStatus},
         ${newStatus},
-        ${updatedNotes || `Status changed from ${oldStatus} to ${newStatus}`},
+        ${trimmedIncomingNote || `Status changed from ${oldStatus} to ${newStatus}`},
         ${JSON.stringify({ callback_at: callbackTimestamp, actor_name: currentUser.name })}
       );
     `;
 
+    const isAdmin = currentUser.role === 'admin';
+    const [enrichedRes, metricsData] = await Promise.all([
+      sql`
+        SELECT
+          b.*,
+          l.lead_code as converted_lead_code,
+          l.status as converted_lead_status,
+          l.demo_status as converted_demo_status,
+          l.preferred_slot_date as converted_demo_date,
+          l.preferred_slot_time as converted_demo_time,
+          l.preferred_slot_mode as converted_demo_mode,
+          l.demo_meet_url as converted_demo_meet_url,
+          (
+            SELECT COUNT(*)::int
+            FROM record_notes rn
+            WHERE rn.record_type = 'db_record'
+              AND rn.record_id = b.id
+              AND (${isAdmin} = TRUE OR (rn.visibility = 'personal' AND rn.author_id = ${currentUser.id}))
+          ) as notes_count
+        FROM db_businesses b
+        LEFT JOIN leads l ON b.converted_lead_id = l.id
+        WHERE b.id = ${place.id}
+        LIMIT 1;
+      `,
+      fetchActorMetrics(place.assigned_to_user_id || currentUser.id),
+    ]);
+
     return NextResponse.json({
       success: true,
-      place: updatedRes[0],
+      place: enrichedRes[0],
+      metrics: metricsData,
       message: 'Outreach update saved successfully',
     });
   } catch (err: any) {

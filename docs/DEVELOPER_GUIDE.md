@@ -40,7 +40,7 @@ schoolites/
 │   │   │   ├── business/               # Revenue metrics & contract queries
 │   │   │   ├── database/               # Actor Places DB endpoints & quota requests
 │   │   │   ├── enquiries/              # Inbound enquiry capture & qualification
-│   │   │   └── leads/                  # Lead CRUD, atomic claiming, notes & contracts
+│   │   │   └── leads/                  # Lead CRUD, atomic claim, demo lifecycle, reassign & notes
 │   │   ├── business/page.tsx           # Business Relations workspace (Pipeline & Sourcing)
 │   │   ├── database/page.tsx           # Redirector to role-specific database views
 │   │   ├── e/[code]/page.tsx           # Public dynamic enquiry capture landing pages
@@ -51,21 +51,28 @@ schoolites/
 │   │   ├── layout.tsx                  # Root layout & HTML shell
 │   │   └── page.tsx                    # Authentication router & role redirector
 │   ├── components/                     # Reusable React components & modals
+│   │   ├── ActorDashboardPanel.tsx     # Shared Dashboard panel (KPIs, Today's Demos, Callbacks)
 │   │   ├── ActorDatabaseWorkspace.tsx  # Prospect calling engine, caller drawer & convert
 │   │   ├── ActorShell.tsx              # Universal desktop & off-canvas mobile layout
-│   │   ├── CreateLeadModal.tsx         # Unified Lead Creation & Editing modal (25 fields)
-│   │   ├── LeadDetailModal.tsx         # Deep inspection drawer, notes & contract tabs
-│   │   ├── LeadTableControls.tsx       # Enterprise table search, multi-status filter & sort
+│   │   ├── CreateLeadModal.tsx         # Unified Lead Creation & Editing modal
+│   │   ├── DemoSlotCell.tsx            # Reusable Demo Slot, status pill, Meet link & Overdue badge
+│   │   ├── LeadDetailModal.tsx         # Deep inspection drawer, Demo actions, notes & contracts
+│   │   ├── LeadTableControls.tsx       # Table search, multi-status filter, demo filter & sort
 │   │   └── PartnerWorkspace.tsx        # Reusable workspace for Pre-Sales & Referral
 │   ├── lib/                            # Shared utilities, database queries & business logic
-│   │   ├── auth.ts                     # JWT signing, cookie verification & session guards
+│   │   ├── auth.ts                     # Session cookie & OTP verification guards
 │   │   ├── countries.ts                # ISO 3166-1 alpha-2 country dictionary (248 regions)
 │   │   ├── db.ts                       # Neon PostgreSQL pooled client
-│   │   ├── leadStatuses.ts             # 11-stage canonical lifecycle & color tokens
+│   │   ├── leadStatuses.ts             # 9-stage pipeline & 6-state Demo Status taxonomy
 │   │   ├── payouts.ts                  # 3-tier commission calculations & UTR ledger sync
-│   │   ├── storage.ts                  # S3 storage bucket client & cleanup routines
+│   │   ├── placeStatuses.ts            # Canonical Places DB outreach statuses & prompt rules
+│   │   ├── slotFormat.ts               # IST slot formatting, overdue/upcoming checks & URL sanitizer
+│   │   └── storage.ts                  # S3 storage bucket client & cleanup routines
+│   ├── hooks/
 │   │   └── usePipelineAutoSync.ts      # Zero-compute browser auto-sync hook
 │   └── scripts/                        # Automated database migrations & test suites
+│       ├── migrate-demo-slot.ts        # Live-safe Demo Slot migration (--finalize for cleanup)
+│       ├── migrate-place-notes.ts      # Live-safe record_notes.status_context & backfill migration
 │       ├── migrate-lead-statuses.ts    # Lead status enum migration script
 │       ├── test-database-places.ts     # 10-phase Places DB integration test suite
 │       └── test-connection.ts          # Database connectivity check
@@ -116,12 +123,16 @@ Primary B2B pipeline opportunity entity tracking 25 qualification attributes.
 * `manager_id UUID REFERENCES users(id)` (The assigned BR closer; `NULL` when unassigned)
 * `promoter_id UUID REFERENCES users(id)` (Optional affiliate attribution)
 * `status VARCHAR(50) NOT NULL DEFAULT 'unassigned'`
-  * Valid stages: `'unassigned'`, `'assigned'`, `'demo_scheduled'`, `'demo_completed'`, `'in_discussion'`, `'following_up'`, `'proposal_sent'`, `'onboarding_initiated'`, `'onboarding_completed'`, `'won'`, `'lost'`.
-* `institution_name VARCHAR(255) NOT NULL`, `institution_type VARCHAR(100)`, `country VARCHAR(100) DEFAULT 'India'`, `city VARCHAR(100)`
-* `student_strength VARCHAR(50)`, `current_erp VARCHAR(100)`, `existing_erp_name VARCHAR(100)`
+  * Active stages: `'unassigned'`, `'assigned'`, `'in_discussion'`, `'following_up'`, `'proposal_sent'`, `'onboarding_initiated'`, `'onboarding_completed'`, `'won'`, `'lost'` *(legacy `'demo_scheduled'` & `'demo_completed'` rows remain tolerated by `leads_status_check` and normalized in API queries until `migrate-demo-slot.ts --finalize` runs post-deploy)*.
+* `institute_name VARCHAR(255) NOT NULL`, `institute_type VARCHAR(100)`, `country VARCHAR(100) DEFAULT 'India'`, `city VARCHAR(100)`
+* `student_strength VARCHAR(50)`, `current_erp VARCHAR(100)`, `current_erp_name VARCHAR(100)`
 * `spoc_name VARCHAR(150)`, `spoc_phone VARCHAR(50)`, `spoc_email VARCHAR(150)`, `spoc_role VARCHAR(100)`
 * `dm_name VARCHAR(150)`, `dm_phone VARCHAR(50)`, `dm_email VARCHAR(150)`, `dm_role VARCHAR(100)`
-* `preferred_slot_date DATE`, `preferred_slot_time VARCHAR(20)`, `preferred_slot_mode VARCHAR(50)`
+* **Demo Slot & Execution Lifecycle**:
+  * `preferred_slot_date DATE`, `preferred_slot_time VARCHAR(20)`, `preferred_slot_mode VARCHAR(50)` (`'Virtual Meet'`, `'Phone/WhatsApp Call'`, `'In-Person Visit'`, `'Unsure'`, plus legacy read compatibility)
+  * `demo_meet_url TEXT` (http/https validated via `sanitizeHttpUrl` when mode is `'Virtual Meet'`)
+  * `demo_status VARCHAR(50) NOT NULL DEFAULT 'not_scheduled'` (`'not_scheduled'`, `'scheduled'`, `'rescheduled'`, `'followup_scheduled'`, `'completed'`, `'cancelled'`)
+  * `demo_status_reason TEXT`, `demo_updated_at TIMESTAMPTZ`, `demo_updated_by UUID REFERENCES users(id)`, `demo_completed_at TIMESTAMPTZ` (preserved when subsequent follow-up demos are scheduled or cancelled)
 * `expected_start_date VARCHAR(100)`, `decision_flow TEXT`, `additional_details TEXT`
 * `deal_value NUMERIC(14, 2) DEFAULT 0.00`
 * `duplicate_flag BOOLEAN DEFAULT FALSE`, `source_enquiry_id UUID REFERENCES enquiries(id)`
@@ -165,20 +176,21 @@ When a deal closes (`Won`), the platform executes commission calculations define
 3. **Cash Realization Rule**: Commission payouts only advance to `payout_status = 'pending'` (ready for admin disbursement) when the underlying client invoice transitions to `cleared` with verified bank funds. Payouts are never disbursed against uncollected receivables.
 
 ### 4.2 Atomic Lead Claiming ("Grab")
-To prevent race conditions when multiple Business Relations reps browse the Unassigned Leads Pool:
+To prevent race conditions when multiple Business Relations reps browse the Unassigned Leads Pool (`POST /api/leads/[id]/grab`):
 ```sql
 UPDATE leads
 SET manager_id = $1, status = 'assigned', updated_at = NOW()
-WHERE id = $2 AND manager_id IS NULL
-RETURNING *;
+WHERE id = $2 AND manager_id IS NULL AND status NOT IN ('won', 'lost')
+RETURNING id, lead_code, institute_name, status, demo_status, manager_id;
 ```
-If two representatives click "Grab" concurrently, the database locks the row on the first commit. The second transaction matches 0 rows and returns `HTTP 409 Conflict`, prompting the UI to alert the rep that the lead has already been claimed.
+If two representatives click "Grab" concurrently, the database locks the row on the first commit. The second transaction matches 0 rows and returns `HTTP 409 Conflict`, prompting the UI to alert the rep that the lead has already been claimed. Claiming preserves any existing `demo_status` and Demo Slot schedule.
 
-### 4.3 Stage Governance & Lead Manager Synchronization
-Lead assignments and status transitions are strictly governed in `PATCH /api/leads/[id]`:
-* **Exiting the Unassigned Pool**: Moving a lead from `unassigned` into any active pipeline stage (`assigned`, `demo_scheduled`, etc.) requires a selected Lead Manager. The endpoint updates both `status` and `manager_id` atomically.
-* **Returning to Unassigned**: Setting status to `unassigned` automatically nullifies `manager_id = NULL` and returns the lead to the shared pool.
-* **Private Notes Handover**: Internal notes written by previous BR managers remain preserved. When a lead is reassigned, the new manager automatically receives read access to historical handover notes with attribution chips. External partners (Pre-Sales/Referral) never receive access to internal BR notes.
+### 4.3 Stage Governance, Demo Guardrails & Lead Manager Synchronization
+Lead assignments, stage changes, and Demo Slot updates are governed across `PATCH /api/leads/[id]`, `POST /api/leads/[id]/reassign`, and `POST /api/leads/[id]/demo`:
+* **Exiting the Unassigned Pool**: Moving a lead from `unassigned` into any active pipeline stage requires a selected Lead Manager. The endpoint updates both `status` and `manager_id` atomically.
+* **Returning to Unassigned / Reverting to Assigned**: Only Admins can move a lead back to `unassigned` (`manager_id = NULL`) or revert a lead past `assigned` back to `assigned` (`HTTP 403` for non-Admins). BR closers transfer active deals to colleagues via `POST /api/leads/[id]/reassign` (`Reassign ⇄`), keeping all lead details and history intact.
+* **Demo Slot Edit Guardrail**: Direct modifications to `preferred_slot_date`, `preferred_slot_time`, `preferred_slot_mode`, or `demo_meet_url` via `PATCH /api/leads/[id]` return `HTTP 400`. Demo updates must flow through `POST /api/leads/[id]/demo` (`complete`, `reschedule`, or `cancel`) so authorization, reasons, follow-up semantics, and audit logs are enforced.
+* **Notes & Global Remarks Ordering**: Both Global Remarks (`visibility = 'global'`) and Personal Notes (`visibility = 'personal'`) are stored in `record_notes` and queried newest-first (`ORDER BY n.created_at DESC`). Personal Notes are restricted on read and write to Admin, Lead Owner, and the Assigned BR Manager (unclaimed pool viewers only see Global Remarks); historical BR handover notes remain readable to subsequent assigned BR managers with attribution chips.
 
 ### 4.4 Places Database Allocation Engine
 Prospect distribution follows a two-tier queue:
@@ -244,20 +256,22 @@ npx tsx src/scripts/test-database-places.ts
 ## 8. Outreach & Lead Field Specifications
 
 ### 8.1 Places Database Outreach Statuses
-The allowed statuses in `db_businesses.status` and `PATCH /api/database` are:
+The allowed statuses in `db_businesses.status`, [src/lib/placeStatuses.ts](../src/lib/placeStatuses.ts), and `PATCH /api/database` are:
 * `fresh` / `new`: Uncontacted staged prospect.
 * `rnr`: Ringing No Response.
 * `switched_off`: Contact number unreachable.
-* `interested`: Lead expressed interest in exploring ERP.
-* `contact_later`: Callback scheduled with a specific timestamp.
-* `following_up`: Active multi-touch follow-up in progress.
-* `not_interested`: Target institution formally declined.
-* `not_relevant`: Misclassified listing, coaching/tuition shop, or non-educational entity.
+* `interested`: Lead expressed interest in exploring ERP *(prompts optional Personal Note)*.
+* `contact_later`: Callback scheduled *(prompts optional Callback Date/Time & optional Personal Note)*.
+* `following_up`: Active multi-touch follow-up in progress *(prompts optional Personal Note)*.
+* `has_own_erp`: Institution uses an in-house/own ERP *(prompts optional Personal Note; pre-fills `current_erp = 'yes'` on Lead conversion)*.
+* `has_3rd_party_erp`: Institution uses a third-party ERP *(prompts optional Personal Note; pre-fills `current_erp = 'yes'` on Lead conversion)*.
+* `not_interested`: Target institution formally declined *(prompts optional Personal Note)*.
+* `not_relevant`: Misclassified listing, coaching/tuition shop, or non-educational entity *(prompts optional Personal Note)*.
 * `converted_to_lead`: Transitioned into active CRM pipeline lead.
 
 ### 8.2 Lead Form Student Strength Options
-Configured via `form_field_configs` (lead form) and `CreateLeadModal.tsx`:
-* `Unsure` *(Default selection)*
+Configured via `form_field_configs` (lead form) and `CreateLeadModal.tsx` (no default option is pre-selected; the dropdown starts on `-- Select Student Strength --`):
+* `Unsure`
 * `Below 200`
 * `Below 500`
 * `500 - 1000`
@@ -285,9 +299,10 @@ Configured via `form_field_configs` (lead form) and `CreateLeadModal.tsx`:
 * **Not Relevant Tracking**: Includes full support for the `not_relevant` status in status badges, KPI counters, and assigned record filters.
 
 ### 9.4 Pre-Sales & Referral Places Workspace (`ActorDatabaseWorkspace.tsx`)
-* **Pipeline Status Breakdown**: `GET /api/database` aggregates counts per outreach status using PostgreSQL `COUNT(*) FILTER (...)`. These live counts are rendered directly in the `Outreach Status` filter dropdown options.
-* **Outcome Dropdown Selector**: The legacy multi-button action row is replaced by a single `<select>` dropdown defaulted to the institution's current status (`place.status`). Changing the dropdown immediately submits `PATCH /api/database`.
-* **Collapsible Notes & Scheduling**: Notes and datetime pickers are collapsed behind a `📝 Notes` toggle button on each card. If notes already exist, the button indicates `📝 Notes (Saved)`. Selecting `Callback Scheduled` from the status dropdown automatically expands the notes and callback picker.
+* **Pipeline Status Breakdown & Pagination**: `GET /api/database` aggregates counts per outreach status (including `has_own_erp`, `has_3rd_party_erp`, and `demo_scheduled`) using PostgreSQL `COUNT(*) FILTER (...)`, alongside `notes_count` per prospect and progressive `50`-record `limit`/`offset` pagination (`Load More Prospects`).
+* **In-Place Updates (Zero List Reload)**: `PATCH /api/database` returns the updated enriched prospect record plus recalculated `metrics`, so status changes and added notes patch React state immediately in-place without replacing visible cards with a loading screen.
+* **Status-Change Prompts & Centered Inspect Modal**: Card action bars pair `STATUS: [<select>]` directly with `📝 Notes (N)` on the left and `🔍 Inspect` on the right. Quick outcomes (`new`, `rnr`, `switched_off`) save immediately; deeper dispositions (`interested`, `following_up`, `has_own_erp`, `has_3rd_party_erp`, `not_interested`, `not_relevant`, and `contact_later` with optional callback timestamp) open a prompt modal for optional remarks. Inspecting opens a centered responsive modal displaying all prospect metadata, converted lead/demo info, status selector, and Personal Notes trigger.
+* **Personal Notes History (`record_notes` / `/api/database/[id]/notes`)**: Every note saved from status prompts or the Personal Notes modal is stored in `record_notes` (`record_type = 'db_record'`, `visibility = 'personal'`, optional `status_context`), synced to `db_businesses.notes`, and ordered newest-first (`ORDER BY created_at DESC`), restricted exclusively to the currently assigned prospect owner (`assigned_to_user_id`) and Admins.
 
 ### 9.5 Lead Details Modal Header & Provenance Architecture (`LeadDetailModal.tsx`)
 * **Direct Database Join**: `GET /api/leads/[id]` executes a `LEFT JOIN db_businesses b ON b.converted_lead_id = l.id` to surface `place_website`, `place_maps_url`, `place_rating`, `place_rating_count`, and `google_place_id`.
@@ -322,5 +337,29 @@ Configured via `form_field_configs` (lead form) and `CreateLeadModal.tsx`:
 * **Custom Range Picker Component**: Renders interactive native HTML5 `<input type="date">` pickers (`From` and `To`) with dark mode color schemes (`colorScheme: 'dark'`), visual summary text, and a one-click `Reset Dates` action.
 * **Filter Reset & Table Counters**: Switching date ranges automatically resets `dbStatusFilter` to `'all'` to give administrators an immediate full-spectrum summary of the new period, while the table header and subview counter display scoped vs. total portfolio size (e.g., `Showing 10 of 10 records in selected period (150 total assigned)`).
 * **Stable High-Level Portfolio Cards**: The 5 persistent KPI metric cards at the top of the user profile (`Total Assigned Leads`, `Worked Today`, `Scheduled Callbacks`, `Interested Prospects`, `Places Converted to Leads`) reflect the member's cumulative all-time performance and daily pacing, unperturbed by temporary directory filter adjustments.
+
+### 9.9 Demo Slot, Follow-up Demo & Hydration Architecture
+
+1. **Unified Creation Flow (`POST /api/leads`)**:
+   * Whether created directly, converted from an Inbound Enquiry, or converted from the Places Database (`POST /api/database/convert-lead`), submitting a lead with `preferred_slot_date` initializes `demo_status = 'scheduled'`, writes `demo_scheduled` to `audit_logs`, and validates any `Virtual Meet` URL through `sanitizeHttpUrl` (`http:` / `https:` only).
+   * Pipeline `status` initializes cleanly to `'unassigned'` (decoupled from demo scheduling).
+2. **Dedicated Demo Lifecycle Endpoint (`POST /api/leads/[id]/demo`)**:
+   * **Authorization**: Allowed for Admin, Lead Owner, and Assigned BR Manager on open deals (closed `won`/`lost` deals require Admin). `action = 'complete'` is restricted exclusively to Admin and Assigned BR Manager (`HTTP 403` for Lead Owners).
+   * **`complete`**: Sets `demo_status = 'completed'`, records `demo_completed_at = NOW()`, replaces `demo_status_reason` with optional completion notes (`reason || null`), auto-advances `assigned` (or legacy `demo_scheduled`) leads with a manager to `in_discussion`, logs `demo_completed` (with `is_followup` & `completed_at`) + `lead_status_changed` to `audit_logs`, and mirrors non-empty notes to Global Remarks (`[✅ Demo Completed]` or `[✅ Follow-up Demo Completed]`).
+   * **`reschedule` (Initial Reschedule vs. Follow-up Demo)**: Requires a reason (`HTTP 400`). Evaluates `hasPriorCompletion` (`Boolean(demo_completed_at) || currentDemoStatus === 'completed' || status === 'demo_completed'`).
+     * When `hasPriorCompletion` is true: sets `demo_status = 'followup_scheduled'` while **preserving `demo_completed_at`**, logs `demo_followup_scheduled` on initial follow-up (or `demo_rescheduled` with `is_followup: true` when postponing an active follow-up), and posts `[🔁 Follow-up Demo Scheduled ➔ ...]` or `[🔄 Follow-up Demo Rescheduled ➔ ...]` to Global Remarks.
+     * When `hasPriorCompletion` is false: sets `demo_status = 'rescheduled'`, logs `demo_rescheduled`, and posts `[🔄 Demo Rescheduled ➔ ...]` to Global Remarks.
+   * **`cancel`**: Requires a reason (`HTTP 400`). Transitions active `scheduled`, `rescheduled`, or `followup_scheduled` slots to `'cancelled'` without marking the pipeline deal `lost`, preserves `demo_completed_at`, logs `demo_cancelled`, and posts `[❌ Demo Cancelled]` / `[❌ Follow-up Demo Cancelled]` to Global Remarks.
+3. **IST Date Evaluation, Filtering & Places DB Alignment (`src/lib/slotFormat.ts`)**:
+   * Active demo states are checked consistently via `isActiveScheduledDemoStatus` (`'scheduled' | 'rescheduled' | 'followup_scheduled'`) across `isDemoOverdue`, `isDemoTodayIST`, and `isDemoUpcomingIST` in `Asia/Kolkata` (`+05:30`).
+   * `GET /api/leads` and `LeadTableControls.tsx` support `demo_filter` (`today`, `upcoming`, `overdue`, `scheduled`, `rescheduled`, `followup_scheduled`, `completed`, `cancelled`, `not_scheduled`) and `sort_by=demo_asc|demo_desc` (keeping unscheduled rows at the bottom). In the BR `Unassigned Pool`, the `Demo:` filter dropdown is hidden while chronological Demo Date sorting stays enabled.
+   * `GET /api/database` and `GET /api/admin/places` track converted leads in `scheduled`, `rescheduled`, or `followup_scheduled` under the `"Demo Scheduled"` count and filter.
+4. **SSR Hydration Parity (`business/page.tsx`, `admin/leads/page.tsx`, `PartnerWorkspace.tsx`)**:
+   * Workspace pages initialize deterministic SSR state and defer reading URL `?tab=` query params and `sessionStorage` filters into mount `useEffect` hooks gated by `prefsHydrated`, preventing React hydration mismatches and double-fetch/overwrite races on direct deep-linked loads (e.g., `/business?tab=my`).
+5. **Two-Phase Live Migration (`src/scripts/migrate-demo-slot.ts`)**:
+   * Phase 1 (default additive mode): Adds `demo_*` columns, updates `leads_demo_status_check`, backfills `demo_status` & `demo_completed_at`, and updates `form_field_configs` (`Demo Slot Date`, `Demo Slot Time`, `Demo Mode`, `Demo Meeting URL`) without breaking older production code.
+   * Phase 2 (`--finalize`, run only after production deployment): Migrates any remaining legacy `demo_scheduled` / `demo_completed` rows in `leads.status` and tightens `leads_status_check` to the 9 canonical pipeline stages.
+6. **Actor Dashboard (`GET /api/actor/dashboard`, `ActorDashboardPanel.tsx`)**:
+   * Default landing tab (`dashboard`, top of sidebar) for Pre-Sales, Referral Partners (followed by Places Database, My Generated Leads, Inbound Enquiries, Marketing Assets, Business & Rewards), and Business Relations (lightweight Today's Demos + Pool/Assigned jump cards). Aggregates session-scoped KPIs, Today (IST) / Upcoming / Overdue demos clickable into `LeadDetailModal`, and scheduled Places callbacks.
 
 

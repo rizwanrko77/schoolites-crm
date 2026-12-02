@@ -220,11 +220,27 @@ export async function POST(req: NextRequest) {
       const rawCheckedAt = (r.checked_at || r.last_contacted_at || '').trim();
 
       let initialStatus = 'fresh';
-      const validStatuses = ['new', 'rnr', 'switched_off', 'interested', 'contact_later', 'not_interested', 'not_relevant', 'following_up', 'converted_to_lead'];
+      const validStatuses = [
+        'new',
+        'rnr',
+        'switched_off',
+        'interested',
+        'contact_later',
+        'following_up',
+        'has_own_erp',
+        'has_3rd_party_erp',
+        'not_interested',
+        'not_relevant',
+        'converted_to_lead',
+      ];
       if (validStatuses.includes(rawStatus)) {
         initialStatus = rawStatus;
       } else if (rawStatus === 'callback' || rawStatus === 'call_back') {
         initialStatus = 'contact_later';
+      } else if (rawStatus === 'own_erp') {
+        initialStatus = 'has_own_erp';
+      } else if (rawStatus === 'third_party_erp' || rawStatus === 'has_third_party_erp' || rawStatus === '3rd_party_erp') {
+        initialStatus = 'has_3rd_party_erp';
       }
 
       let checkedAtTimestamp: string | null = null;

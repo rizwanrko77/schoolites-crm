@@ -124,16 +124,22 @@ CREATE TABLE IF NOT EXISTS leads (
     additional_contact_phone VARCHAR(50),
     additional_contact_email VARCHAR(255),
     
-    -- Decision Flow & Connect Slot
+    -- Decision Flow & Demo Slot
     decision_flow TEXT,
     preferred_slot_date DATE,
     preferred_slot_time VARCHAR(50),
-    preferred_slot_mode VARCHAR(50) CHECK (preferred_slot_mode IN ('Phone/WhatsApp Call', 'Virtual Meet', 'Unsure', 'Call', 'Meeting', 'Other')),
+    preferred_slot_mode VARCHAR(50) CHECK (preferred_slot_mode IN ('Virtual Meet', 'Phone/WhatsApp Call', 'In-Person Visit', 'Unsure', 'Call', 'Meeting', 'Other')),
+    demo_meet_url TEXT,
+    demo_status VARCHAR(50) NOT NULL DEFAULT 'not_scheduled' CHECK (demo_status IN ('not_scheduled', 'scheduled', 'rescheduled', 'followup_scheduled', 'completed', 'cancelled')),
+    demo_status_reason TEXT,
+    demo_updated_at TIMESTAMP WITH TIME ZONE,
+    demo_updated_by UUID REFERENCES users(id),
+    demo_completed_at TIMESTAMP WITH TIME ZONE,
     expected_start_date VARCHAR(100),
     additional_details TEXT,
     
     -- Status & Valuation
-    status VARCHAR(50) DEFAULT 'unassigned' CHECK (status IN ('unassigned', 'assigned', 'demo_scheduled', 'demo_completed', 'in_discussion', 'following_up', 'proposal_sent', 'onboarding_initiated', 'onboarding_completed', 'won', 'lost')),
+    status VARCHAR(50) DEFAULT 'unassigned' CHECK (status IN ('unassigned', 'assigned', 'in_discussion', 'following_up', 'proposal_sent', 'onboarding_initiated', 'onboarding_completed', 'won', 'lost')),
     deal_value NUMERIC(14, 2) DEFAULT 0.00,
     
     -- Duplicate Detection Flagging
@@ -161,6 +167,7 @@ CREATE TABLE IF NOT EXISTS record_notes (
     author_id UUID NOT NULL REFERENCES users(id),
     visibility VARCHAR(20) NOT NULL DEFAULT 'personal' CHECK (visibility IN ('personal', 'global')),
     content TEXT NOT NULL,
+    status_context VARCHAR(50),
     created_at TIMESTAMP WITH TIME ZONE DEFAULT NOW()
 );
 CREATE INDEX IF NOT EXISTS idx_record_notes_record ON record_notes(record_type, record_id);
@@ -386,17 +393,26 @@ CREATE INDEX IF NOT EXISTS idx_enquiries_promoter ON enquiries(promoter_id);
 
 ALTER TABLE leads ADD COLUMN IF NOT EXISTS promoter_id UUID REFERENCES users(id);
 ALTER TABLE leads ADD COLUMN IF NOT EXISTS expected_start_date VARCHAR(100);
+ALTER TABLE leads ADD COLUMN IF NOT EXISTS demo_meet_url TEXT;
+ALTER TABLE leads ADD COLUMN IF NOT EXISTS demo_status VARCHAR(50) NOT NULL DEFAULT 'not_scheduled';
+ALTER TABLE leads ADD COLUMN IF NOT EXISTS demo_status_reason TEXT;
+ALTER TABLE leads ADD COLUMN IF NOT EXISTS demo_updated_at TIMESTAMP WITH TIME ZONE;
+ALTER TABLE leads ADD COLUMN IF NOT EXISTS demo_updated_by UUID REFERENCES users(id);
+ALTER TABLE leads ADD COLUMN IF NOT EXISTS demo_completed_at TIMESTAMP WITH TIME ZONE;
+ALTER TABLE leads DROP CONSTRAINT IF EXISTS leads_demo_status_check;
+ALTER TABLE leads ADD CONSTRAINT leads_demo_status_check CHECK (
+    demo_status IN ('not_scheduled', 'scheduled', 'rescheduled', 'followup_scheduled', 'completed', 'cancelled')
+);
 ALTER TABLE leads DROP CONSTRAINT IF EXISTS leads_status_check;
 ALTER TABLE leads ADD CONSTRAINT leads_status_check CHECK (
     status IN (
-        'unassigned', 'assigned', 'demo_scheduled', 'demo_completed', 'in_discussion',
-        'following_up', 'proposal_sent', 'onboarding_initiated', 'onboarding_completed',
-        'won', 'lost'
+        'unassigned', 'assigned', 'in_discussion', 'following_up',
+        'proposal_sent', 'onboarding_initiated', 'onboarding_completed', 'won', 'lost'
     )
 );
 ALTER TABLE leads DROP CONSTRAINT IF EXISTS leads_preferred_slot_mode_check;
 ALTER TABLE leads ADD CONSTRAINT leads_preferred_slot_mode_check CHECK (
-    preferred_slot_mode IN ('Phone/WhatsApp Call', 'Virtual Meet', 'Unsure', 'Call', 'Meeting', 'Other')
+    preferred_slot_mode IN ('Virtual Meet', 'Phone/WhatsApp Call', 'In-Person Visit', 'Unsure', 'Call', 'Meeting', 'Other')
 );
 CREATE INDEX IF NOT EXISTS idx_leads_promoter ON leads(promoter_id);
 
@@ -432,6 +448,7 @@ ALTER TABLE db_businesses ADD COLUMN IF NOT EXISTS last_contacted_at TIMESTAMP W
 ALTER TABLE db_businesses ADD COLUMN IF NOT EXISTS callback_at TIMESTAMP WITH TIME ZONE;
 ALTER TABLE db_businesses ADD COLUMN IF NOT EXISTS notes TEXT;
 ALTER TABLE db_businesses ADD COLUMN IF NOT EXISTS converted_lead_id UUID REFERENCES leads(id);
+ALTER TABLE record_notes ADD COLUMN IF NOT EXISTS status_context VARCHAR(50);
 
 ALTER TABLE db_pipeline_requests ADD COLUMN IF NOT EXISTS remaining_count INT DEFAULT 0;
 ALTER TABLE db_pipeline_requests ADD COLUMN IF NOT EXISTS requested_count INT DEFAULT 25;

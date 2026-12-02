@@ -332,6 +332,10 @@ export default function UserPerformancePage({ params }: { params: Promise<{ id: 
         return { label: 'Callback', bg: 'rgba(99, 102, 241, 0.15)', color: '#a5b4fc', border: 'rgba(99, 102, 241, 0.35)' };
       case 'following_up':
         return { label: 'Following Up', bg: 'rgba(168, 85, 247, 0.15)', color: '#c084fc', border: 'rgba(168, 85, 247, 0.35)' };
+      case 'has_own_erp':
+        return { label: 'Has Own ERP', bg: 'rgba(245, 158, 11, 0.15)', color: '#f59e0b', border: 'rgba(245, 158, 11, 0.35)' };
+      case 'has_3rd_party_erp':
+        return { label: 'Has 3rd Party ERP', bg: 'rgba(45, 212, 191, 0.15)', color: '#2dd4bf', border: 'rgba(45, 212, 191, 0.35)' };
       case 'rnr':
         return { label: 'RNR (No Answer)', bg: 'rgba(245, 158, 11, 0.15)', color: '#fbbf24', border: 'rgba(245, 158, 11, 0.35)' };
       case 'switched_off':
@@ -487,6 +491,8 @@ export default function UserPerformancePage({ params }: { params: Promise<{ id: 
     let followingUpCount = 0;
     let rnrCount = 0;
     let switchedOffCount = 0;
+    let hasOwnErpCount = 0;
+    let has3rdPartyErpCount = 0;
     let notInterestedCount = 0;
     let notRelevantCount = 0;
     let freshCount = 0;
@@ -523,6 +529,10 @@ export default function UserPerformancePage({ params }: { params: Promise<{ id: 
         rnrCount++;
       } else if (st === 'switched_off') {
         switchedOffCount++;
+      } else if (st === 'has_own_erp') {
+        hasOwnErpCount++;
+      } else if (st === 'has_3rd_party_erp') {
+        has3rdPartyErpCount++;
       } else if (st === 'not_interested') {
         notInterestedCount++;
       } else if (st === 'not_relevant') {
@@ -542,6 +552,8 @@ export default function UserPerformancePage({ params }: { params: Promise<{ id: 
       followingUpCount,
       rnrCount,
       switchedOffCount,
+      hasOwnErpCount,
+      has3rdPartyErpCount,
       notInterestedCount,
       notRelevantCount,
       freshCount,
@@ -1427,6 +1439,8 @@ export default function UserPerformancePage({ params }: { params: Promise<{ id: 
                       { id: 'interested', label: `Interested (${dbAssignedStats.interestedCount})` },
                       { id: 'rnr', label: `RNR (${dbAssignedStats.rnrCount})` },
                       { id: 'switched_off', label: `Switched Off (${dbAssignedStats.switchedOffCount})` },
+                      { id: 'has_own_erp', label: `Has Own ERP (${dbAssignedStats.hasOwnErpCount})` },
+                      { id: 'has_3rd_party_erp', label: `Has 3rd Party ERP (${dbAssignedStats.has3rdPartyErpCount})` },
                       { id: 'not_interested', label: `Not Interested (${dbAssignedStats.notInterestedCount})` },
                       { id: 'not_relevant', label: `Not Relevant (${dbAssignedStats.notRelevantCount})` },
                       { id: 'converted_to_lead', label: `Converted (${dbAssignedStats.convertedCount})` },

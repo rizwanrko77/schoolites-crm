@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { getSessionUser } from '@/lib/auth';
 import { sql } from '@/lib/db';
+import { toSlotDateKey } from '@/lib/slotFormat';
 
 export async function GET(
   req: NextRequest,
@@ -19,6 +20,7 @@ export async function GET(
       SELECT l.*,
              u_owner.name as owner_name, u_owner.user_code as owner_code, u_owner.role as owner_role,
              u_mgr.name as manager_name, u_mgr.user_code as manager_code,
+             u_demo.name as demo_updated_by_name, u_demo.user_code as demo_updated_by_code,
              l_dup.lead_code as duplicate_of_code, l_dup.institute_name as duplicate_of_institute,
              e.enquiry_code as source_enquiry_code,
              b.id as place_business_id,
@@ -30,6 +32,7 @@ export async function GET(
       FROM leads l
       JOIN users u_owner ON l.owner_id = u_owner.id
       LEFT JOIN users u_mgr ON l.manager_id = u_mgr.id
+      LEFT JOIN users u_demo ON l.demo_updated_by = u_demo.id
       LEFT JOIN leads l_dup ON l.duplicate_of_lead_id = l_dup.id
       LEFT JOIN enquiries e ON l.source_enquiry_id = e.id
       LEFT JOIN db_businesses b ON b.converted_lead_id = l.id
@@ -54,12 +57,14 @@ export async function GET(
       return NextResponse.json({ error: 'Unauthorized to view this lead.' }, { status: 403 });
     }
 
-    // Fetch notes:
+    // Fetch notes (newest first):
     // - Admin sees all
-    // - Assigned BR Manager sees all global remarks + their own personal notes + personal notes written by previous BR managers on this lead!
-    // - Others (Pre-Sales, Referral Partners, non-manager reps) see global remarks + notes authored by themselves
+    // - Assigned BR Manager sees all global remarks + their own personal notes + personal notes written by previous BR managers on this lead
+    // - Lead Creator (owner) sees global remarks + their own personal notes
+    // - Unassigned / non-owner / non-manager actors (e.g. BR inspecting Unassigned Pool) see ONLY global remarks
     let notes;
     const isLeadManager = user.role === 'business_relations' && lead.manager_id === user.id;
+    const isLeadOwner = lead.owner_id === user.id;
 
     if (user.role === 'admin') {
       notes = await sql`
@@ -68,7 +73,7 @@ export async function GET(
         FROM record_notes n
         JOIN users u ON n.author_id = u.id
         WHERE n.record_type = 'lead' AND n.record_id = ${id}
-        ORDER BY n.created_at ASC
+        ORDER BY n.created_at DESC
       `;
     } else if (isLeadManager) {
       notes = await sql`
@@ -78,7 +83,17 @@ export async function GET(
         JOIN users u ON n.author_id = u.id
         WHERE n.record_type = 'lead' AND n.record_id = ${id}
           AND (n.visibility = 'global' OR n.author_id = ${user.id} OR u.role = 'business_relations')
-        ORDER BY n.created_at ASC
+        ORDER BY n.created_at DESC
+      `;
+    } else if (isLeadOwner) {
+      notes = await sql`
+        SELECT n.id, n.author_id, n.visibility, n.content, n.created_at,
+               u.name as author_name, u.user_code as author_code, u.role as author_role
+        FROM record_notes n
+        JOIN users u ON n.author_id = u.id
+        WHERE n.record_type = 'lead' AND n.record_id = ${id}
+          AND (n.visibility = 'global' OR n.author_id = ${user.id})
+        ORDER BY n.created_at DESC
       `;
     } else {
       notes = await sql`
@@ -87,8 +102,8 @@ export async function GET(
         FROM record_notes n
         JOIN users u ON n.author_id = u.id
         WHERE n.record_type = 'lead' AND n.record_id = ${id}
-          AND (n.visibility = 'global' OR n.author_id = ${user.id})
-        ORDER BY n.created_at ASC
+          AND n.visibility = 'global'
+        ORDER BY n.created_at DESC
       `;
     }
 
@@ -159,6 +174,22 @@ export async function PATCH(
       if (user.role !== 'admin' && existing.manager_id !== user.id) {
         return NextResponse.json({ error: 'Only the assigned Lead Manager or an Administrator can change the lead status.' }, { status: 403 });
       }
+      if (body.status === 'unassigned' && user.role !== 'admin') {
+        return NextResponse.json(
+          { error: 'Only an Administrator can return a lead to the Unassigned Pool. Use Reassign to transfer to another BR representative.' },
+          { status: 403 }
+        );
+      }
+      if (
+        body.status === 'assigned' &&
+        !['unassigned', 'assigned', 'demo_scheduled'].includes(existing.status) &&
+        user.role !== 'admin'
+      ) {
+        return NextResponse.json(
+          { error: 'Only an Administrator can revert a lead stage back to Assigned.' },
+          { status: 403 }
+        );
+      }
     }
 
     // 3. Edit Permissions: Only Lead Owner, Lead Manager, or Admin can edit lead fields
@@ -168,6 +199,22 @@ export async function PATCH(
 
     if (!isAdmin && !isOwner && !isManager) {
       return NextResponse.json({ error: 'Unauthorized to modify this lead.' }, { status: 403 });
+    }
+
+    // Guardrail: Demo date, time, mode, and Meet URL cannot be edited via general details PATCH
+    const existingDateKey = toSlotDateKey(existing.preferred_slot_date);
+    const incomingDateKey = body.preferred_slot_date !== undefined ? toSlotDateKey(body.preferred_slot_date) : undefined;
+    const isSlotModified =
+      (incomingDateKey !== undefined && incomingDateKey !== existingDateKey) ||
+      (body.preferred_slot_time !== undefined && String(body.preferred_slot_time ?? '').trim() !== String(existing.preferred_slot_time ?? '').trim()) ||
+      (body.preferred_slot_mode !== undefined && String(body.preferred_slot_mode ?? '').trim() !== String(existing.preferred_slot_mode ?? '').trim()) ||
+      (body.demo_meet_url !== undefined && String(body.demo_meet_url ?? '').trim() !== String(existing.demo_meet_url ?? '').trim());
+
+    if (isSlotModified) {
+      return NextResponse.json(
+        { error: 'Demo Date, Time, Mode, and Meet URL must be updated via Reschedule Demo or Cancel Demo actions.' },
+        { status: 400 }
+      );
     }
 
     // Extract updatable fields
@@ -195,9 +242,6 @@ export async function PATCH(
       additional_contact_phone,
       additional_contact_email,
       decision_flow,
-      preferred_slot_date,
-      preferred_slot_time,
-      preferred_slot_mode,
       expected_start_date,
       additional_details,
     } = body;
@@ -276,9 +320,6 @@ export async function PATCH(
     trackDiff('additional_contact_phone', additional_contact_phone, existing.additional_contact_phone);
     trackDiff('additional_contact_email', additional_contact_email, existing.additional_contact_email);
     trackDiff('decision_flow', decision_flow, existing.decision_flow);
-    trackDiff('preferred_slot_date', preferred_slot_date, existing.preferred_slot_date ? new Date(existing.preferred_slot_date).toISOString().split('T')[0] : null);
-    trackDiff('preferred_slot_time', preferred_slot_time, existing.preferred_slot_time);
-    trackDiff('preferred_slot_mode', preferred_slot_mode, existing.preferred_slot_mode);
     trackDiff('expected_start_date', expected_start_date, existing.expected_start_date);
     trackDiff('additional_details', additional_details, existing.additional_details);
 
@@ -303,10 +344,6 @@ export async function PATCH(
     // Normalize enum fields to match database check constraints
     const rawErp = current_erp !== undefined ? String(current_erp).toLowerCase().trim() : undefined;
     const finalCurrentErp = rawErp ? (['yes', 'no', 'unsure'].includes(rawErp) ? rawErp : 'unsure') : undefined;
-
-    const rawMode = preferred_slot_mode !== undefined ? String(preferred_slot_mode).trim() : undefined;
-    const validModes = ['Phone/WhatsApp Call', 'Virtual Meet', 'Unsure', 'Call', 'Meeting', 'Other'];
-    const finalSlotMode = rawMode !== undefined ? (validModes.includes(rawMode) ? rawMode : null) : undefined;
 
     // Check duplicate if SPOC phone or email was changed
     let isDuplicate = existing.is_duplicate;
@@ -351,9 +388,6 @@ export async function PATCH(
         additional_contact_phone = COALESCE(${additional_contact_phone ?? null}, additional_contact_phone),
         additional_contact_email = COALESCE(${additional_contact_email ?? null}, additional_contact_email),
         decision_flow = COALESCE(${decision_flow ?? null}, decision_flow),
-        preferred_slot_date = COALESCE(${preferred_slot_date ?? null}, preferred_slot_date),
-        preferred_slot_time = COALESCE(${preferred_slot_time ?? null}, preferred_slot_time),
-        preferred_slot_mode = COALESCE(${finalSlotMode ?? null}, preferred_slot_mode),
         expected_start_date = COALESCE(${expected_start_date ?? null}, expected_start_date),
         additional_details = COALESCE(${additional_details ?? null}, additional_details),
         is_duplicate = ${isDuplicate},

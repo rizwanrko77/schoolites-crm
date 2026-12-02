@@ -2,6 +2,8 @@
 
 import React, { useState, useEffect, useRef } from 'react';
 import { COUNTRIES } from '@/lib/countries';
+import { ACTIVE_DEMO_MODES, getDemoStatusMeta, resolveEffectiveDemoStatus } from '@/lib/leadStatuses';
+import { formatSlotDate, formatSlotTime, toSlotDateKey } from '@/lib/slotFormat';
 
 const STUDENT_STRENGTH_OPTIONS = [
   'Unsure',
@@ -24,8 +26,9 @@ export const EXPECTED_START_OPTIONS = [
 ];
 
 function mapStudentStrength(val: string | number | null | undefined): string {
-  if (!val) return 'Unsure';
+  if (!val) return '';
   const str = String(val).trim();
+  if (!str) return '';
   if (STUDENT_STRENGTH_OPTIONS.includes(str)) return str;
   if (str.toLowerCase() === 'unsure') return 'Unsure';
   const num = parseInt(str.replace(/[^0-9]/g, ''), 10);
@@ -55,7 +58,7 @@ const INITIAL_BLANK_LEAD_FORM = {
   institute_name: '',
   country: 'India',
   city: '',
-  student_strength: 'Unsure',
+  student_strength: '',
   current_erp: '',
   current_erp_name: '',
   spoc_name: '',
@@ -75,6 +78,7 @@ const INITIAL_BLANK_LEAD_FORM = {
   preferred_slot_date: '',
   preferred_slot_time: '',
   preferred_slot_mode: '',
+  demo_meet_url: '',
   expected_start_date: '',
   additional_details: '',
 };
@@ -208,7 +212,7 @@ export default function CreateLeadModal({
         institute_name: leadToEdit.institute_name || '',
         country: leadToEdit.country || 'India',
         city: leadToEdit.city || '',
-        student_strength: mapStudentStrength(leadToEdit.student_strength) || leadToEdit.student_strength || 'Unsure',
+        student_strength: mapStudentStrength(leadToEdit.student_strength) || leadToEdit.student_strength || '',
         current_erp: leadToEdit.current_erp || 'unsure',
         current_erp_name: leadToEdit.current_erp_name || '',
         spoc_name: leadToEdit.spoc_name || '',
@@ -225,11 +229,10 @@ export default function CreateLeadModal({
         additional_contact_phone: leadToEdit.additional_contact_phone || '',
         additional_contact_email: leadToEdit.additional_contact_email || '',
         decision_flow: leadToEdit.decision_flow || '',
-        preferred_slot_date: leadToEdit.preferred_slot_date
-          ? new Date(leadToEdit.preferred_slot_date).toISOString().split('T')[0]
-          : '',
+        preferred_slot_date: toSlotDateKey(leadToEdit.preferred_slot_date),
         preferred_slot_time: leadToEdit.preferred_slot_time || '',
         preferred_slot_mode: leadToEdit.preferred_slot_mode || '',
+        demo_meet_url: leadToEdit.demo_meet_url || '',
         expected_start_date: leadToEdit.expected_start_date || '',
         additional_details: leadToEdit.additional_details || '',
       });
@@ -262,7 +265,7 @@ export default function CreateLeadModal({
         institute_name: initialEnquiry.institute_name || '',
         country: initialEnquiry.country || 'India',
         city: initialEnquiry.city || '',
-        student_strength: initialEnquiry.student_count ? mapStudentStrength(initialEnquiry.student_count) : 'Unsure',
+        student_strength: initialEnquiry.student_count ? mapStudentStrength(initialEnquiry.student_count) : '',
         current_erp: '',
         current_erp_name: '',
         spoc_name: initialEnquiry.spoc_name || '',
@@ -282,6 +285,7 @@ export default function CreateLeadModal({
         preferred_slot_date: '',
         preferred_slot_time: '',
         preferred_slot_mode: '',
+        demo_meet_url: '',
         expected_start_date: '',
         additional_details: initialEnquiry.message ? `Requirements from Enquiry: ${initialEnquiry.message}` : '',
         source_enquiry_id: initialEnquiry.id,
@@ -291,14 +295,30 @@ export default function CreateLeadModal({
       setShowAdditionalContact(false);
       setError('');
     } else if (initialPlace) {
+      const placeStatus = (initialPlace.status || '').toLowerCase();
+      const prefillCurrentErp =
+        placeStatus === 'has_own_erp' || placeStatus === 'has_3rd_party_erp' ? 'yes' : '';
+      const erpTagNote =
+        placeStatus === 'has_own_erp'
+          ? 'ERP Context: School has its Own ERP.'
+          : placeStatus === 'has_3rd_party_erp'
+            ? 'ERP Context: School uses a 3rd Party ERP.'
+            : '';
+      const combinedNotes = [
+        erpTagNote,
+        initialPlace.notes ? `Previous Outreach Notes: ${initialPlace.notes}` : '',
+      ]
+        .filter(Boolean)
+        .join('\n');
+
       setFormData({
         ...INITIAL_BLANK_LEAD_FORM,
         institute_type: initialPlace.primary_type ? initialPlace.primary_type.replace(/_/g, ' ') : 'School',
         institute_name: initialPlace.name || '',
         country: initialPlace.country || 'India',
         city: initialPlace.city || '',
-        student_strength: 'Unsure',
-        current_erp: '',
+        student_strength: '',
+        current_erp: prefillCurrentErp,
         current_erp_name: '',
         spoc_name: initialPlace.name ? `${initialPlace.name} Admin` : '',
         spoc_role: 'Principal / Administrator',
@@ -316,9 +336,10 @@ export default function CreateLeadModal({
         decision_flow: '',
         preferred_slot_date: '',
         preferred_slot_time: '',
-        preferred_slot_mode: 'Phone/WhatsApp Call',
+        preferred_slot_mode: '',
+        demo_meet_url: '',
         expected_start_date: '',
-        additional_details: initialPlace.notes ? `Previous Outreach Notes: ${initialPlace.notes}` : '',
+        additional_details: combinedNotes,
       });
       setStartPreset('');
       setCustomStartDate('');
@@ -439,11 +460,18 @@ export default function CreateLeadModal({
       return;
     }
 
+    if (!leadToEdit && formData.preferred_slot_time && !formData.preferred_slot_date) {
+      setError('Please select a Demo Slot Date when specifying a Demo Time.');
+      return;
+    }
+
     // Dynamic Validation against Admin Form Field Configurations
     for (const [key, cfg] of Object.entries(fieldConfigs)) {
       if (cfg.is_visible && cfg.is_required) {
         if (formData.dm_same_as_spoc && key.startsWith('dm_')) continue;
         if (key.startsWith('additional_contact_') && !showAdditionalContact) continue;
+        if (leadToEdit && ['preferred_slot_date', 'preferred_slot_time', 'preferred_slot_mode', 'demo_meet_url'].includes(key)) continue;
+        if (key === 'demo_meet_url' && formData.preferred_slot_mode !== 'Virtual Meet') continue;
 
         const val = formData[key];
         if (val === undefined || val === null || String(val).trim() === '') {
@@ -458,10 +486,22 @@ export default function CreateLeadModal({
       const url = leadToEdit ? `/api/leads/${leadToEdit.id}` : '/api/leads';
       const method = leadToEdit ? 'PATCH' : 'POST';
 
+      let payload: any = formData;
+      if (leadToEdit) {
+        const {
+          preferred_slot_date: _d,
+          preferred_slot_time: _t,
+          preferred_slot_mode: _m,
+          demo_meet_url: _u,
+          ...rest
+        } = formData;
+        payload = rest;
+      }
+
       const res = await fetch(url, {
         method,
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(formData),
+        body: JSON.stringify(payload),
       });
 
       const data = await res.json();
@@ -744,12 +784,13 @@ export default function CreateLeadModal({
                     Student Strength {isRequired('student_strength', true) ? '*' : ''}
                   </label>
                   <select
-                    value={formData.student_strength || 'Unsure'}
+                    value={formData.student_strength}
                     onChange={(e) => setFormData({ ...formData, student_strength: e.target.value })}
                     className="input-field"
                     style={{ background: '#0f172a' }}
                     required={isRequired('student_strength', true)}
                   >
+                    <option value="">-- Select Student Strength --</option>
                     {STUDENT_STRENGTH_OPTIONS.map((opt) => (
                       <option key={opt} value={opt}>
                         {opt}
@@ -1116,65 +1157,131 @@ export default function CreateLeadModal({
             )}
           </div>
 
-          {/* Section 3: Decision Flow & Preferred Connect Slot */}
-          {isAnyVisible(['preferred_slot_date', 'preferred_slot_time', 'preferred_slot_mode', 'expected_start_date', 'decision_flow', 'additional_details']) && (
+          {/* Section 3: Demo Slot & Pipeline Flow */}
+          {isAnyVisible(['preferred_slot_date', 'preferred_slot_time', 'preferred_slot_mode', 'demo_meet_url', 'expected_start_date', 'decision_flow', 'additional_details']) && (
             <div>
               <h3 style={{ fontSize: '0.95rem', fontWeight: 700, color: '#c7d2fe', marginBottom: '12px', borderBottom: '1px solid var(--border-subtle)', paddingBottom: '6px' }}>
-                3. Pipeline Flow & Preferred Connect Slot
+                3. Demo Slot & Pipeline Context
               </h3>
 
+              {leadToEdit ? (
+                <div
+                  style={{
+                    padding: '12px 14px',
+                    borderRadius: 'var(--radius-sm)',
+                    background: 'rgba(6, 182, 212, 0.08)',
+                    border: '1px dashed rgba(6, 182, 212, 0.35)',
+                    marginBottom: '14px',
+                    fontSize: '0.84rem',
+                  }}
+                >
+                  {(() => {
+                    const effDemo = resolveEffectiveDemoStatus(leadToEdit.demo_status, leadToEdit.status, Boolean(leadToEdit.preferred_slot_date));
+                    const demoMeta = getDemoStatusMeta(effDemo);
+                    return (
+                      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '8px' }}>
+                        <div>
+                          <div style={{ fontWeight: 700, color: '#67e8f9', marginBottom: '2px' }}>
+                            📅 Scheduled Demo Slot ({demoMeta.icon} {demoMeta.label})
+                          </div>
+                          <div style={{ color: 'var(--text-primary)' }}>
+                            {leadToEdit.preferred_slot_date || leadToEdit.preferred_slot_time
+                              ? `${[formatSlotDate(leadToEdit.preferred_slot_date), formatSlotTime(leadToEdit.preferred_slot_time)].filter(Boolean).join(' at ')} (${leadToEdit.preferred_slot_mode || 'Virtual Meet'})`
+                              : 'No demo slot booked yet'}
+                          </div>
+                        </div>
+                        <span style={{ fontSize: '0.76rem', color: 'var(--text-muted)' }}>
+                          🔒 Use <strong>Reschedule Demo</strong> or <strong>Cancel Demo</strong> in Lead Details to change date/time.
+                        </span>
+                      </div>
+                    );
+                  })()}
+                </div>
+              ) : (
+                <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(220px, 1fr))', gap: '14px', marginBottom: '14px' }}>
+                  {isVisible('preferred_slot_date') && (
+                    <div>
+                      <label style={{ display: 'block', fontSize: '0.82rem', fontWeight: 600, color: 'var(--text-secondary)', marginBottom: '5px' }}>
+                        {fieldConfigs['preferred_slot_date']?.label || 'Demo Slot Date'} {isRequired('preferred_slot_date', false) ? '*' : ''}
+                      </label>
+                      <input
+                        type="date"
+                        value={formData.preferred_slot_date}
+                        onChange={(e) => setFormData({ ...formData, preferred_slot_date: e.target.value })}
+                        className="input-field"
+                        style={{ colorScheme: 'dark' }}
+                        required={isRequired('preferred_slot_date', false)}
+                      />
+                    </div>
+                  )}
+
+                  {isVisible('preferred_slot_time') && (
+                    <div>
+                      <label style={{ display: 'block', fontSize: '0.82rem', fontWeight: 600, color: 'var(--text-secondary)', marginBottom: '5px' }}>
+                        {fieldConfigs['preferred_slot_time']?.label || 'Demo Slot Time'} {isRequired('preferred_slot_time', false) ? '*' : ''}
+                      </label>
+                      <input
+                        type="time"
+                        value={formData.preferred_slot_time}
+                        onChange={(e) => setFormData({ ...formData, preferred_slot_time: e.target.value })}
+                        className="input-field"
+                        style={{ colorScheme: 'dark' }}
+                        required={isRequired('preferred_slot_time', false)}
+                      />
+                    </div>
+                  )}
+
+                  {isVisible('preferred_slot_mode') && (
+                    <div>
+                      <label style={{ display: 'block', fontSize: '0.82rem', fontWeight: 600, color: 'var(--text-secondary)', marginBottom: '5px' }}>
+                        {fieldConfigs['preferred_slot_mode']?.label || 'Demo Mode'} {isRequired('preferred_slot_mode', false) ? '*' : ''}
+                      </label>
+                      <select
+                        value={formData.preferred_slot_mode}
+                        onChange={(e) =>
+                          setFormData({
+                            ...formData,
+                            preferred_slot_mode: e.target.value,
+                            demo_meet_url: e.target.value === 'Virtual Meet' ? formData.demo_meet_url : '',
+                          })
+                        }
+                        className="input-field"
+                        style={{ background: '#0f172a' }}
+                        required={isRequired('preferred_slot_mode', false)}
+                      >
+                        <option value="">-- Select Demo Mode --</option>
+                        {(Array.isArray(fieldConfigs['preferred_slot_mode']?.options) && fieldConfigs['preferred_slot_mode'].options.length > 0
+                          ? fieldConfigs['preferred_slot_mode'].options
+                          : [...ACTIVE_DEMO_MODES]
+                        ).map((opt) => (
+                          <option key={opt} value={opt}>
+                            {opt}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+                  )}
+
+                  {isVisible('demo_meet_url') && formData.preferred_slot_mode === 'Virtual Meet' && (
+                    <div style={{ gridColumn: '1 / -1', animation: 'fadeIn 0.15s ease' }}>
+                      <label style={{ display: 'block', fontSize: '0.82rem', fontWeight: 600, color: 'var(--text-secondary)', marginBottom: '5px' }}>
+                        {fieldConfigs['demo_meet_url']?.label || 'Demo Meeting URL'} {isRequired('demo_meet_url', false) ? '*' : ''}
+                      </label>
+                      <input
+                        type="url"
+                        placeholder="https://meet.google.com/..."
+                        value={formData.demo_meet_url}
+                        onChange={(e) => setFormData({ ...formData, demo_meet_url: e.target.value })}
+                        className="input-field"
+                        style={{ width: '100%' }}
+                        required={isRequired('demo_meet_url', false)}
+                      />
+                    </div>
+                  )}
+                </div>
+              )}
+
               <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(220px, 1fr))', gap: '14px', marginBottom: '14px' }}>
-                {isVisible('preferred_slot_date') && (
-                  <div>
-                    <label style={{ display: 'block', fontSize: '0.82rem', fontWeight: 600, color: 'var(--text-secondary)', marginBottom: '5px' }}>
-                      Preferred Slot Date {isRequired('preferred_slot_date', false) ? '*' : ''}
-                    </label>
-                    <input
-                      type="date"
-                      value={formData.preferred_slot_date}
-                      onChange={(e) => setFormData({ ...formData, preferred_slot_date: e.target.value })}
-                      className="input-field"
-                      style={{ colorScheme: 'dark' }}
-                      required={isRequired('preferred_slot_date', false)}
-                    />
-                  </div>
-                )}
-
-                {isVisible('preferred_slot_time') && (
-                  <div>
-                    <label style={{ display: 'block', fontSize: '0.82rem', fontWeight: 600, color: 'var(--text-secondary)', marginBottom: '5px' }}>
-                      Preferred Slot Time {isRequired('preferred_slot_time', false) ? '*' : ''}
-                    </label>
-                    <input
-                      type="time"
-                      value={formData.preferred_slot_time}
-                      onChange={(e) => setFormData({ ...formData, preferred_slot_time: e.target.value })}
-                      className="input-field"
-                      style={{ colorScheme: 'dark' }}
-                      required={isRequired('preferred_slot_time', false)}
-                    />
-                  </div>
-                )}
-
-                {isVisible('preferred_slot_mode') && (
-                  <div>
-                    <label style={{ display: 'block', fontSize: '0.82rem', fontWeight: 600, color: 'var(--text-secondary)', marginBottom: '5px' }}>
-                      Preferred Mode {isRequired('preferred_slot_mode', false) ? '*' : ''}
-                    </label>
-                    <select
-                      value={formData.preferred_slot_mode}
-                      onChange={(e) => setFormData({ ...formData, preferred_slot_mode: e.target.value })}
-                      className="input-field"
-                      style={{ background: '#0f172a' }}
-                      required={isRequired('preferred_slot_mode', false)}
-                    >
-                      <option value="">-- Select Preferred Mode --</option>
-                      <option value="Phone/WhatsApp Call">Phone/WhatsApp Call</option>
-                      <option value="Virtual Meet">Virtual Meet</option>
-                      <option value="Unsure">Unsure</option>
-                    </select>
-                  </div>
-                )}
 
                 {isVisible('expected_start_date') && (
                   <div>

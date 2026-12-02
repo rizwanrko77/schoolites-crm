@@ -6,10 +6,12 @@ import CreateLeadModal from '@/components/CreateLeadModal';
 import LeadDetailModal from '@/components/LeadDetailModal';
 import LeadTableControls from '@/components/LeadTableControls';
 import ActorShell, { NavItem } from '@/components/ActorShell';
-import { formatSlotDate, formatSlotTime, getSlotModeIcon } from '@/lib/slotFormat';
-import { LEAD_STATUSES, getStatusMeta, ALL_STATUS_IDS } from '@/lib/leadStatuses';
+import DemoSlotCell from '@/components/DemoSlotCell';
+import { compareDemoSlots } from '@/lib/slotFormat';
+import { LEAD_STATUSES, getStatusMeta, ALL_STATUS_IDS, sanitizeSavedStatuses } from '@/lib/leadStatuses';
 import { usePipelineAutoSync } from '@/hooks/usePipelineAutoSync';
 import ActorBusinessLedger from '@/components/ActorBusinessLedger';
+import ActorDashboardPanel from '@/components/ActorDashboardPanel';
 
 interface Lead {
   id: string;
@@ -32,6 +34,8 @@ interface Lead {
   preferred_slot_date?: string | null;
   preferred_slot_time?: string | null;
   preferred_slot_mode?: string | null;
+  demo_meet_url?: string | null;
+  demo_status?: string | null;
   created_at: string;
 }
 
@@ -73,25 +77,18 @@ interface Asset {
   created_at: string;
 }
 
-type TabType = 'unassigned' | 'my' | 'all' | 'created_by_me' | 'enquiries' | 'assets' | 'business';
+type TabType = 'dashboard' | 'unassigned' | 'my' | 'all' | 'created_by_me' | 'enquiries' | 'assets' | 'business';
 
 export default function BusinessRelationsPage() {
   const router = useRouter();
   const [user, setUser] = useState<any>(null);
   const [isInitialLoading, setIsInitialLoading] = useState(true);
   const [isSyncing, setIsSyncing] = useState(false);
-  
-  // Hydrate URL tab and saved filters safely on mount directly into state
-  const [activeTab, setActiveTabState] = useState<TabType>(() => {
-    if (typeof window !== 'undefined') {
-      try {
-        const paramTab = new URLSearchParams(window.location.search).get('tab') as TabType;
-        const validTabs: TabType[] = ['unassigned', 'my', 'all', 'created_by_me', 'enquiries', 'assets', 'business'];
-        if (paramTab && validTabs.includes(paramTab)) return paramTab;
-      } catch {}
-    }
-    return 'unassigned';
-  });
+
+  // Deterministic initial state for SSR/CSR hydration parity; hydrate URL tab & sessionStorage after mount
+  const [activeTab, setActiveTabState] = useState<TabType>('dashboard');
+  const [prefsHydrated, setPrefsHydrated] = useState(false);
+  const [dashboardRefreshKey, setDashboardRefreshKey] = useState(0);
 
   const setActiveTab = (tab: TabType) => {
     setActiveTabState(tab);
@@ -101,34 +98,34 @@ export default function BusinessRelationsPage() {
       window.history.replaceState(null, '', url.toString());
     }
   };
-  
-  // Search, Status Filter & Sorting State with synchronous sessionStorage initialization
-  const [search, setSearch] = useState<string>(() => {
-    if (typeof window !== 'undefined') {
-      try { return sessionStorage.getItem('br_leads_search') || ''; } catch {}
-    }
-    return '';
-  });
 
-  const [selectedStatuses, setSelectedStatuses] = useState<string[]>(() => {
-    if (typeof window !== 'undefined') {
-      try {
-        const saved = sessionStorage.getItem('br_leads_statuses');
-        if (saved) {
-          const parsed = JSON.parse(saved);
-          if (Array.isArray(parsed) && parsed.length > 0) return parsed;
-        }
-      } catch {}
-    }
-    return ALL_STATUS_IDS;
-  });
+  // Search, Status Filter & Sorting State (hydrated safely on mount)
+  const [search, setSearch] = useState<string>('');
+  const [selectedStatuses, setSelectedStatuses] = useState<string[]>(ALL_STATUS_IDS);
+  const [demoFilter, setDemoFilter] = useState<string>('all');
+  const [sortBy, setSortBy] = useState<string>('created_desc');
 
-  const [sortBy, setSortBy] = useState<string>(() => {
-    if (typeof window !== 'undefined') {
-      try { return sessionStorage.getItem('br_leads_sort') || 'created_desc'; } catch {}
-    }
-    return 'created_desc';
-  });
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    try {
+      const paramTab = new URLSearchParams(window.location.search).get('tab') as TabType;
+      const validTabs: TabType[] = ['dashboard', 'unassigned', 'my', 'all', 'created_by_me', 'enquiries', 'assets', 'business'];
+      if (paramTab && validTabs.includes(paramTab)) {
+        setActiveTabState(paramTab);
+      }
+      const savedSearch = sessionStorage.getItem('br_leads_search');
+      if (savedSearch) setSearch(savedSearch);
+
+      const savedStatuses = sessionStorage.getItem('br_leads_statuses');
+      if (savedStatuses) {
+        setSelectedStatuses(sanitizeSavedStatuses(JSON.parse(savedStatuses)));
+      }
+
+      const savedSort = sessionStorage.getItem('br_leads_sort');
+      if (savedSort) setSortBy(savedSort);
+    } catch { }
+    setPrefsHydrated(true);
+  }, []);
 
   const [columnSort, setColumnSort] = useState<{ column: string; direction: 'asc' | 'desc' } | null>(null);
   const [toastMsg, setToastMsg] = useState('');
@@ -160,16 +157,15 @@ export default function BusinessRelationsPage() {
   // Concurrency-safe Grabbing state
   const [grabbingLeadId, setGrabbingLeadId] = useState<string | null>(null);
 
-  // Persist filter preferences
+  // Persist filter preferences only after mount hydration
   useEffect(() => {
-    if (typeof window !== 'undefined') {
-      try {
-        sessionStorage.setItem('br_leads_search', search);
-        sessionStorage.setItem('br_leads_statuses', JSON.stringify(selectedStatuses));
-        sessionStorage.setItem('br_leads_sort', sortBy);
-      } catch {}
-    }
-  }, [search, selectedStatuses, sortBy]);
+    if (!prefsHydrated || typeof window === 'undefined') return;
+    try {
+      sessionStorage.setItem('br_leads_search', search);
+      sessionStorage.setItem('br_leads_statuses', JSON.stringify(selectedStatuses));
+      sessionStorage.setItem('br_leads_sort', sortBy);
+    } catch { }
+  }, [prefsHydrated, search, selectedStatuses, sortBy]);
 
   // 1. Fetch Leads
   const fetchLeads = async () => {
@@ -181,7 +177,7 @@ export default function BusinessRelationsPage() {
         if (isLeadTab) setIsSyncing(true);
       }
 
-      if (selectedStatuses.length === 0) {
+      if (activeTab !== 'unassigned' && selectedStatuses.length === 0) {
         setLeads([]);
         setIsInitialLoading(false);
         setIsSyncing(false);
@@ -191,9 +187,10 @@ export default function BusinessRelationsPage() {
       const params = new URLSearchParams();
       const viewParam = isLeadTab ? activeTab : 'my';
       params.append('view', viewParam);
-      if (selectedStatuses.length < ALL_STATUS_IDS.length) {
+      if (activeTab !== 'unassigned' && selectedStatuses.length < ALL_STATUS_IDS.length) {
         params.append('statuses', selectedStatuses.join(','));
       }
+      if (activeTab !== 'unassigned' && demoFilter !== 'all') params.append('demo_filter', demoFilter);
       params.append('sort_by', sortBy);
       if (search.trim()) params.append('search', search.trim());
 
@@ -211,10 +208,14 @@ export default function BusinessRelationsPage() {
   };
 
   usePipelineAutoSync(() => {
-    fetchLeads();
-    if (activeTab === 'enquiries') {
-      fetchEnquiries();
-      fetchPromoterEnquiries();
+    if (activeTab === 'dashboard') {
+      setDashboardRefreshKey((k) => k + 1);
+    } else {
+      fetchLeads();
+      if (activeTab === 'enquiries') {
+        fetchEnquiries();
+        fetchPromoterEnquiries();
+      }
     }
   });
 
@@ -228,7 +229,9 @@ export default function BusinessRelationsPage() {
     sorted.sort((a, b) => {
       if (column === 'lead_code') return a.lead_code.localeCompare(b.lead_code) * modifier;
       if (column === 'institute') return a.institute_name.localeCompare(b.institute_name) * modifier;
-      if (column === 'slot') return (a.preferred_slot_date || '').localeCompare(b.preferred_slot_date || '') * modifier;
+      if (column === 'slot') {
+        return compareDemoSlots(a.preferred_slot_date, a.preferred_slot_time, b.preferred_slot_date, b.preferred_slot_time, direction);
+      }
       if (column === 'status') return (a.status || '').localeCompare(b.status || '') * modifier;
       if (column === 'manager') return (a.manager_name || 'Unassigned').localeCompare(b.manager_name || 'Unassigned') * modifier;
       return 0;
@@ -251,6 +254,7 @@ export default function BusinessRelationsPage() {
   const handleClearAll = () => {
     setSearch('');
     setSelectedStatuses(ALL_STATUS_IDS);
+    setDemoFilter('all');
     setSortBy('created_desc');
     setColumnSort(null);
   };
@@ -315,7 +319,7 @@ export default function BusinessRelationsPage() {
     fetch('/api/leads/managers')
       .then((res) => (res.ok ? res.json() : { managers: [] }))
       .then((data) => setAvailableManagers(data.managers || data.users || []))
-      .catch(() => {});
+      .catch(() => { });
   }, []);
 
   // Track My Created Leads count in background
@@ -324,19 +328,20 @@ export default function BusinessRelationsPage() {
       fetch('/api/leads?view=created_by_me')
         .then((res) => (res.ok ? res.json() : { leads: [] }))
         .then((data) => setMyCreatedCount((data.leads || []).length))
-        .catch(() => {});
+        .catch(() => { });
     }
   }, [user]);
 
-  // Refetch leads when tab, filter, sort, or search changes
+  // Refetch leads when tab, filter, sort, or search changes (after URL/sessionStorage hydration)
   useEffect(() => {
+    if (!prefsHydrated) return;
     if (['unassigned', 'my', 'all', 'created_by_me'].includes(activeTab)) {
       const timer = setTimeout(() => {
         fetchLeads();
       }, 200);
       return () => clearTimeout(timer);
     }
-  }, [activeTab, selectedStatuses, sortBy, search]);
+  }, [prefsHydrated, activeTab, selectedStatuses, demoFilter, sortBy, search]);
 
   const handleGrabLead = async (leadId: string, leadCode: string) => {
     setGrabbingLeadId(leadId);
@@ -355,6 +360,7 @@ export default function BusinessRelationsPage() {
       setToastMsg(`Lead ${leadCode} successfully claimed! Moved to 'Assigned to Me'.`);
       setTimeout(() => setToastMsg(''), 4000);
       fetchLeads();
+      setDashboardRefreshKey((k) => k + 1);
     } catch {
       alert('Error claiming lead.');
     } finally {
@@ -373,6 +379,7 @@ export default function BusinessRelationsPage() {
     fetchEnquiries();
     fetchPromoterEnquiries();
     setEnquiryToConvert(null);
+    setDashboardRefreshKey((k) => k + 1);
   };
 
   const handleUpdateEnquiryStatus = async (enquiryId: string, newStatus: string) => {
@@ -448,6 +455,13 @@ export default function BusinessRelationsPage() {
 
   // Nav items organized with section headers
   const navItems: NavItem[] = [
+    {
+      id: 'dashboard',
+      label: 'Dashboard',
+      icon: '🏠',
+      isActive: activeTab === 'dashboard',
+      onClick: () => setActiveTab('dashboard'),
+    },
     // Section 1: GLOBAL PIPELINE
     {
       id: 'unassigned',
@@ -527,6 +541,7 @@ export default function BusinessRelationsPage() {
   ];
 
   const activeTabLabels: Record<TabType, string> = {
+    dashboard: 'Dashboard Overview',
     unassigned: 'Unassigned Opportunity Pool',
     my: 'Assigned to Me (My Active Opportunities)',
     all: 'All Institutional Leads Directory',
@@ -586,6 +601,20 @@ export default function BusinessRelationsPage() {
           </div>
         )}
 
+        {/* 0. LIGHTWEIGHT BR DASHBOARD */}
+        {activeTab === 'dashboard' && (
+          <ActorDashboardPanel
+            mode="br"
+            user={user}
+            refreshTrigger={dashboardRefreshKey}
+            onNavigateTab={(tabId) => {
+              setSelectedStatuses(ALL_STATUS_IDS);
+              setActiveTab(tabId as TabType);
+            }}
+            onOpenLead={(leadId) => setSelectedLeadId(leadId)}
+          />
+        )}
+
         {/* 1. LEADS PIPELINE VIEWS (Unassigned, Assigned to Me, All Leads, My Generated) */}
         {isLeadsView && (
           <div style={{ display: 'flex', flexDirection: 'column', gap: '18px' }}>
@@ -608,12 +637,14 @@ export default function BusinessRelationsPage() {
 
             </div>
 
-            {/* Reusable Lead Table Controls (Search, Status Checkboxes, Sort Dropdown, Clear All) */}
+            {/* Reusable Lead Table Controls (Search, Status Checkboxes, Demo Filter, Sort Dropdown, Clear All) */}
             <LeadTableControls
               search={search}
               onSearchChange={setSearch}
               selectedStatuses={selectedStatuses}
               onStatusesChange={setSelectedStatuses}
+              demoFilter={demoFilter}
+              onDemoFilterChange={setDemoFilter}
               sortBy={sortBy}
               onSortChange={setSortBy}
               onClearAll={handleClearAll}
@@ -621,6 +652,7 @@ export default function BusinessRelationsPage() {
               totalCount={leads.length}
               filteredCount={sortedLeads.length}
               showStatusFilter={activeTab !== 'unassigned'}
+              showDemoFilter={activeTab !== 'unassigned'}
             />
 
             {/* Leads Table */}
@@ -671,9 +703,9 @@ export default function BusinessRelationsPage() {
                           cursor: 'pointer',
                           userSelect: 'none',
                         }}
-                        title="Click to sort by Preferred Connect Slot"
+                        title="Click to sort by Demo Slot"
                       >
-                        Preferred Connect Slot {columnSort?.column === 'slot' ? (columnSort.direction === 'asc' ? '▲' : '▼') : '↕'}
+                        Demo Slot & Status {columnSort?.column === 'slot' ? (columnSort.direction === 'asc' ? '▲' : '▼') : '↕'}
                       </th>
                       <th
                         onClick={() => handleToggleColumnSort('status')}
@@ -723,10 +755,10 @@ export default function BusinessRelationsPage() {
                           {selectedStatuses.length === 0
                             ? 'No stages selected in filter. Please check one or more stages in the Stage dropdown above.'
                             : activeTab === 'unassigned'
-                            ? 'No unassigned leads in the pool right now. Check back soon!'
-                            : activeTab === 'created_by_me'
-                            ? 'You have not originated any leads directly yet. Click "+ Create Lead" to add one!'
-                            : 'No leads found matching your criteria.'}
+                              ? 'No unassigned leads in the pool right now. Check back soon!'
+                              : activeTab === 'created_by_me'
+                                ? 'You have not originated any leads directly yet. Click "+ Create Lead" to add one!'
+                                : 'No leads found matching your criteria.'}
                         </td>
                       </tr>
                     ) : (
@@ -759,19 +791,7 @@ export default function BusinessRelationsPage() {
                           </td>
 
                           <td style={{ padding: '16px 20px' }}>
-                            {lead.preferred_slot_date || lead.preferred_slot_time || lead.preferred_slot_mode ? (
-                              <div>
-                                <div style={{ fontWeight: 600, color: 'var(--text-primary)', fontSize: '0.84rem' }}>
-                                  {[formatSlotDate(lead.preferred_slot_date), formatSlotTime(lead.preferred_slot_time)].filter(Boolean).join(' • ') || 'Flexible Timing'}
-                                </div>
-                                <div style={{ fontSize: '0.78rem', color: 'var(--text-secondary)', marginTop: '2px', display: 'flex', alignItems: 'center', gap: '5px' }}>
-                                  <span>{getSlotModeIcon(lead.preferred_slot_mode)}</span>
-                                  <span>{lead.preferred_slot_mode || 'Phone/WhatsApp Call'}</span>
-                                </div>
-                              </div>
-                            ) : (
-                              <span style={{ color: 'var(--text-muted)', fontSize: '0.82rem' }}>— Not specified</span>
-                            )}
+                            <DemoSlotCell lead={lead} />
                           </td>
 
                           <td style={{ padding: '16px 20px' }}>
@@ -824,7 +844,7 @@ export default function BusinessRelationsPage() {
                                     boxShadow: '0 4px 14px rgba(245, 158, 11, 0.4)',
                                   }}
                                 >
-                                  {grabbingLeadId === lead.id ? 'Claiming...' : 'Grab Lead ⚡'}
+                                  {grabbingLeadId === lead.id ? 'Claiming...' : 'Grab Lead'}
                                 </button>
                               )}
 
@@ -1582,7 +1602,10 @@ export default function BusinessRelationsPage() {
         <LeadDetailModal
           leadId={selectedLeadId}
           onClose={() => setSelectedLeadId(null)}
-          onLeadUpdated={fetchLeads}
+          onLeadUpdated={() => {
+            fetchLeads();
+            setDashboardRefreshKey((k) => k + 1);
+          }}
           currentUser={user}
           availableManagers={availableManagers}
         />

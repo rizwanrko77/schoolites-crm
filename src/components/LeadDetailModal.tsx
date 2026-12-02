@@ -1,9 +1,24 @@
 'use client';
 
 import React, { useState, useEffect, useMemo } from 'react';
-import { formatSlotDate, formatSlotTime } from '@/lib/slotFormat';
+import {
+  formatSlotDate,
+  formatSlotTime,
+  formatDateTimeIST,
+  getSlotModeIcon,
+  isActiveScheduledDemoStatus,
+  isDemoOverdue,
+  sanitizeHttpUrl,
+  toSlotDateKey,
+} from '@/lib/slotFormat';
 import CreateLeadModal from '@/components/CreateLeadModal';
-import { LEAD_STATUSES, getStatusMeta } from '@/lib/leadStatuses';
+import {
+  LEAD_STATUSES,
+  ACTIVE_DEMO_MODES,
+  getStatusMeta,
+  getDemoStatusMeta,
+  resolveEffectiveDemoStatus,
+} from '@/lib/leadStatuses';
 
 interface Note {
   id: string;
@@ -104,6 +119,19 @@ export default function LeadDetailModal({
 
   // Edit Lead modal state
   const [isEditing, setIsEditing] = useState(false);
+  const [isGrabbing, setIsGrabbing] = useState(false);
+
+  // Demo Slot Action modal state
+  const [demoActionModal, setDemoActionModal] = useState<'complete' | 'reschedule' | 'cancel' | null>(null);
+  const [demoActionForm, setDemoActionForm] = useState({
+    date: '',
+    time: '',
+    mode: 'Virtual Meet',
+    meet_url: '',
+    reason: '',
+  });
+  const [demoActionError, setDemoActionError] = useState('');
+  const [isSubmittingDemoAction, setIsSubmittingDemoAction] = useState(false);
 
   // Reassignment managers list
   const [managersList, setManagersList] = useState<any[]>(availableManagers);
@@ -468,13 +496,124 @@ export default function LeadDetailModal({
     setIsEditing(true);
   };
 
-  const isDealClosed = lead?.status === 'won' || lead?.status === 'lost';
-  const canEditLead =
-    (currentUser?.role === 'admin' || currentUser?.id === lead?.owner_id || currentUser?.id === lead?.manager_id) &&
-    (!isDealClosed || currentUser?.role === 'admin');
+  const handleGrabFromModal = async () => {
+    if (!lead || isGrabbing) return;
+    setIsGrabbing(true);
+    try {
+      const res = await fetch(`/api/leads/${lead.id}/grab`, { method: 'POST' });
+      const data = await res.json();
+      if (!res.ok) {
+        alert(data.error || 'Failed to grab lead.');
+      }
+      await fetchLeadDetails();
+      onLeadUpdated();
+    } catch {
+      alert('Error grabbing lead.');
+    } finally {
+      setIsGrabbing(false);
+    }
+  };
 
-  const personalNotes = notes.filter((n) => n.visibility === 'personal');
-  const globalRemarks = notes.filter((n) => n.visibility === 'global');
+  const handleOpenDemoModal = (action: 'complete' | 'reschedule' | 'cancel') => {
+    setDemoActionForm({
+      date: toSlotDateKey(lead?.preferred_slot_date) || '',
+      time: lead?.preferred_slot_time || '',
+      mode: lead?.preferred_slot_mode || 'Virtual Meet',
+      meet_url: lead?.demo_meet_url || '',
+      reason: '',
+    });
+    setDemoActionError('');
+    setDemoActionModal(action);
+  };
+
+  const handleSubmitDemoAction = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!demoActionModal || !lead) return;
+    setDemoActionError('');
+
+    if (demoActionModal === 'reschedule') {
+      if (!demoActionForm.date || !demoActionForm.time) {
+        setDemoActionError('New Demo Date and Time are required.');
+        return;
+      }
+      if (!demoActionForm.reason.trim()) {
+        setDemoActionError('Please enter a reason for rescheduling.');
+        return;
+      }
+    }
+    if (demoActionModal === 'cancel' && !demoActionForm.reason.trim()) {
+      setDemoActionError('Please enter a reason for cancelling the demo.');
+      return;
+    }
+
+    setIsSubmittingDemoAction(true);
+    try {
+      const res = await fetch(`/api/leads/${lead.id}/demo`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          action: demoActionModal,
+          date: demoActionForm.date,
+          time: demoActionForm.time,
+          mode: demoActionForm.mode,
+          meet_url: demoActionForm.mode === 'Virtual Meet' ? demoActionForm.meet_url : '',
+          reason: demoActionForm.reason.trim(),
+        }),
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        throw new Error(data.error || 'Failed to update demo status');
+      }
+      setDemoActionModal(null);
+      fetchLeadDetails();
+      onLeadUpdated();
+    } catch (err: any) {
+      setDemoActionError(err.message || 'Failed to update demo status');
+    } finally {
+      setIsSubmittingDemoAction(false);
+    }
+  };
+
+  const isDealClosed = lead?.status === 'won' || lead?.status === 'lost';
+  const isOwner = currentUser?.id === lead?.owner_id;
+  const isManager = currentUser?.id === lead?.manager_id;
+  const canEditLead =
+    (isAdmin || isOwner || isManager) &&
+    (!isDealClosed || isAdmin);
+  const canManageDemoSlot =
+    (isAdmin || isOwner || isManager) &&
+    (!isDealClosed || isAdmin);
+  const canCompleteDemo =
+    (isAdmin || isManager) &&
+    (!isDealClosed || isAdmin);
+  const canUsePersonalNotes = isAdmin || isOwner || isManager;
+  const canGrabLeadInModal = currentUser?.role === 'business_relations' && !lead?.manager_id;
+
+  useEffect(() => {
+    if (!loading && activeTab === 'personal_notes' && !canUsePersonalNotes) {
+      setActiveTab('details');
+    }
+  }, [loading, activeTab, canUsePersonalNotes]);
+
+  const effectiveDemoStatus = resolveEffectiveDemoStatus(
+    lead?.demo_status,
+    lead?.status,
+    Boolean(lead?.preferred_slot_date)
+  );
+  const demoMeta = getDemoStatusMeta(effectiveDemoStatus);
+  const demoOverdue = isDemoOverdue(
+    lead?.preferred_slot_date,
+    lead?.preferred_slot_time,
+    effectiveDemoStatus,
+    lead?.status
+  );
+
+  const personalNotes = [...notes.filter((n) => n.visibility === 'personal')].sort(
+    (a, b) => new Date(b.created_at).getTime() - new Date(a.created_at).getTime()
+  );
+  const globalRemarks = [...notes.filter((n) => n.visibility === 'global')].sort(
+    (a, b) => new Date(b.created_at).getTime() - new Date(a.created_at).getTime()
+  );
 
   if (!leadId) return null;
 
@@ -518,7 +657,24 @@ export default function LeadDetailModal({
               )}
             </div>
 
-            <div style={{ display: 'flex', alignItems: 'center', gap: '12px' }}>
+            <div style={{ display: 'flex', alignItems: 'center', gap: '12px', flexWrap: 'wrap' }}>
+              {canGrabLeadInModal && (
+                <button
+                  type="button"
+                  onClick={handleGrabFromModal}
+                  disabled={isGrabbing}
+                  className="btn-primary"
+                  style={{
+                    padding: '6px 14px',
+                    fontSize: '0.82rem',
+                    fontWeight: 700,
+                    background: 'linear-gradient(135deg, #f59e0b 0%, #d97706 100%)',
+                    boxShadow: '0 4px 12px rgba(245, 158, 11, 0.35)',
+                  }}
+                >
+                  {isGrabbing ? 'Claiming...' : 'Grab Lead'}
+                </button>
+              )}
               {/* Stage Selector */}
               {(() => {
                 const isClosed = lead?.status === 'won' || lead?.status === 'lost';
@@ -580,7 +736,12 @@ export default function LeadDetailModal({
                       cursor: 'pointer',
                     }}
                   >
-                    {LEAD_STATUSES.map((st) => (
+                    {LEAD_STATUSES.filter((st) => {
+                      if (isAdmin) return true;
+                      if (st.id === 'unassigned') return false;
+                      if (st.id === 'assigned' && lead?.status !== 'assigned') return false;
+                      return true;
+                    }).map((st) => (
                       <option key={st.id} value={st.id}>
                         {st.label}
                       </option>
@@ -800,7 +961,7 @@ export default function LeadDetailModal({
         <div style={{ display: 'flex', gap: '8px', padding: '12px 20px', borderBottom: '1px solid var(--border-subtle)', background: 'rgba(255, 255, 255, 0.01)', overflowX: 'auto', whiteSpace: 'nowrap' }}>
           {[
             { id: 'details', label: 'Lead Details', icon: '📋' },
-            { id: 'personal_notes', label: `Personal Notes (${personalNotes.length})`, icon: '🔒' },
+            ...(canUsePersonalNotes ? [{ id: 'personal_notes', label: `Personal Notes (${personalNotes.length})`, icon: '🔒' }] : []),
             { id: 'global_remarks', label: `Global Remarks (${globalRemarks.length})`, icon: '💬' },
             { id: 'history', label: `Audit Timeline (${auditLogs.length})`, icon: '📜' },
             ...(showContractTab ? [{ id: 'contract', label: `Contract & Invoices ${invoices.length > 0 ? `(${invoices.length})` : ''}`, icon: '📄' }] : []),
@@ -847,129 +1008,306 @@ export default function LeadDetailModal({
               {/* TAB 1: DETAILS */}
               {activeTab === 'details' && (
                 <div style={{ display: 'flex', flexDirection: 'column', gap: '20px' }}>
-                    {canEditLead && (
-                      <div style={{ display: 'flex', justifyContent: 'flex-end' }}>
-                        <button
-                          onClick={handleStartEdit}
-                          className="btn-secondary"
-                          style={{ padding: '6px 14px', fontSize: '0.82rem', display: 'inline-flex', alignItems: 'center', gap: '6px' }}
-                        >
-                          <span>✏️</span> Edit Details
-                        </button>
-                      </div>
-                    )}
+                  {canEditLead && (
+                    <div style={{ display: 'flex', justifyContent: 'flex-end' }}>
+                      <button
+                        onClick={handleStartEdit}
+                        className="btn-secondary"
+                        style={{ padding: '6px 14px', fontSize: '0.82rem', display: 'inline-flex', alignItems: 'center', gap: '6px' }}
+                      >
+                        <span>✏️</span> Edit Details
+                      </button>
+                    </div>
+                  )}
 
-                    {/* Attribution Banner */}
-                    <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(220px, 1fr))', gap: '14px', padding: '16px', background: 'rgba(255, 255, 255, 0.02)', borderRadius: 'var(--radius-md)', border: '1px solid var(--border-subtle)' }}>
-                      <div>
-                        <span style={{ fontSize: '0.78rem', color: 'var(--text-muted)', textTransform: 'uppercase', display: 'block' }}>Lead Owner</span>
-                        <strong style={{ color: 'var(--text-primary)' }}>{lead?.owner_name}</strong>
-                        <span className="user-code-pill" style={{ marginLeft: '8px', fontSize: '0.75rem' }}>{lead?.owner_code}</span>
-                        <span style={{ fontSize: '0.75rem', color: 'var(--text-muted)', display: 'block', marginTop: '2px' }}>Role: {lead?.owner_role}</span>
-                      </div>
-
-                      <div>
-                        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-                          <span style={{ fontSize: '0.78rem', color: 'var(--text-muted)', textTransform: 'uppercase' }}>Lead Manager</span>
-                          {(currentUser?.role === 'admin' || lead?.manager_id === currentUser?.id) && (
-                            <button
-                              onClick={() => setShowReassignModal(true)}
-                              style={{ fontSize: '0.75rem', color: '#818cf8', textDecoration: 'underline' }}
-                            >
-                              {lead?.manager_id ? 'Reassign ⇄' : '+ Assign Manager'}
-                            </button>
-                          )}
-                        </div>
-                        <strong style={{ color: lead?.manager_name ? 'var(--text-primary)' : '#f59e0b' }}>
-                          {lead?.manager_name ? lead.manager_name : 'Unassigned (In Pool)'}
-                        </strong>
-                        {lead?.manager_code && <span className="user-code-pill" style={{ marginLeft: '8px', fontSize: '0.75rem' }}>{lead.manager_code}</span>}
-                      </div>
+                  {/* Attribution Banner */}
+                  <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(220px, 1fr))', gap: '14px', padding: '16px', background: 'rgba(255, 255, 255, 0.02)', borderRadius: 'var(--radius-md)', border: '1px solid var(--border-subtle)' }}>
+                    <div>
+                      <span style={{ fontSize: '0.78rem', color: 'var(--text-muted)', textTransform: 'uppercase', display: 'block' }}>Lead Owner</span>
+                      <strong style={{ color: 'var(--text-primary)' }}>{lead?.owner_name}</strong>
+                      <span className="user-code-pill" style={{ marginLeft: '8px', fontSize: '0.75rem' }}>{lead?.owner_code}</span>
+                      <span style={{ fontSize: '0.75rem', color: 'var(--text-muted)', display: 'block', marginTop: '2px' }}>Role: {lead?.owner_role}</span>
                     </div>
 
-                    {/* Contact Details */}
-                    <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(220px, 1fr))', gap: '14px' }}>
-                      <div className="glass-panel" style={{ padding: '16px' }}>
-                        <h4 style={{ fontSize: '0.85rem', fontWeight: 700, color: '#38bdf8', marginBottom: '8px' }}>SPOC Details</h4>
-                        <p><strong>{lead?.spoc_name}</strong> ({lead?.spoc_role})</p>
-                        <p style={{ color: 'var(--text-secondary)', fontSize: '0.85rem' }}>📞 {lead?.spoc_phone}</p>
-                        {lead?.spoc_email && <p style={{ color: 'var(--text-muted)', fontSize: '0.82rem' }}>✉️ {lead?.spoc_email}</p>}
+                    <div>
+                      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+                        <span style={{ fontSize: '0.78rem', color: 'var(--text-muted)', textTransform: 'uppercase' }}>Lead Manager</span>
+                        {(isAdmin || lead?.manager_id === currentUser?.id) && (!isDealClosed || isAdmin) && (
+                          <button
+                            type="button"
+                            onClick={() => setShowReassignModal(true)}
+                            className="btn-secondary"
+                            style={{
+                              padding: '3px 10px',
+                              fontSize: '0.74rem',
+                              fontWeight: 700,
+                              color: '#a5b4fc',
+                              borderColor: 'rgba(129, 140, 248, 0.35)',
+                            }}
+                          >
+                            {lead?.manager_id ? 'Reassign ⇄' : '+ Assign Manager'}
+                          </button>
+                        )}
                       </div>
+                      <strong style={{ color: lead?.manager_name ? 'var(--text-primary)' : '#f59e0b' }}>
+                        {lead?.manager_name ? lead.manager_name : 'Unassigned (In Pool)'}
+                      </strong>
+                      {lead?.manager_code && <span className="user-code-pill" style={{ marginLeft: '8px', fontSize: '0.75rem' }}>{lead.manager_code}</span>}
+                    </div>
+                  </div>
 
-                      <div className="glass-panel" style={{ padding: '16px' }}>
-                        <h4 style={{ fontSize: '0.85rem', fontWeight: 700, color: '#34d399', marginBottom: '8px' }}>Decision Maker</h4>
-                        <p><strong>{lead?.dm_name}</strong> ({lead?.dm_role})</p>
-                        <p style={{ color: 'var(--text-secondary)', fontSize: '0.85rem' }}>📞 {lead?.dm_phone}</p>
-                        {lead?.dm_email && <p style={{ color: 'var(--text-muted)', fontSize: '0.82rem' }}>✉️ {lead?.dm_email}</p>}
+                  {/* Contact Details */}
+                  <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(220px, 1fr))', gap: '14px' }}>
+                    <div className="glass-panel" style={{ padding: '16px' }}>
+                      <h4 style={{ fontSize: '0.85rem', fontWeight: 700, color: '#38bdf8', marginBottom: '8px' }}>SPOC Details</h4>
+                      <p><strong>{lead?.spoc_name}</strong> ({lead?.spoc_role})</p>
+                      <p style={{ color: 'var(--text-secondary)', fontSize: '0.85rem' }}>📞 {lead?.spoc_phone}</p>
+                      {lead?.spoc_email && <p style={{ color: 'var(--text-muted)', fontSize: '0.82rem' }}>✉️ {lead?.spoc_email}</p>}
+                    </div>
+
+                    <div className="glass-panel" style={{ padding: '16px' }}>
+                      <h4 style={{ fontSize: '0.85rem', fontWeight: 700, color: '#34d399', marginBottom: '8px' }}>Decision Maker</h4>
+                      <p><strong>{lead?.dm_name}</strong> ({lead?.dm_role})</p>
+                      <p style={{ color: 'var(--text-secondary)', fontSize: '0.85rem' }}>📞 {lead?.dm_phone}</p>
+                      {lead?.dm_email && <p style={{ color: 'var(--text-muted)', fontSize: '0.82rem' }}>✉️ {lead?.dm_email}</p>}
+                    </div>
+
+                    {/* Additional Contact if present */}
+                    {(lead?.additional_contact_name || lead?.additional_contact_phone) && (
+                      <div className="glass-panel" style={{ padding: '16px', borderLeft: '3px solid #c084fc' }}>
+                        <h4 style={{ fontSize: '0.85rem', fontWeight: 700, color: '#c084fc', marginBottom: '8px' }}>
+                          Additional Contact
+                        </h4>
+                        <p><strong>{lead.additional_contact_name || 'Contact Person'}</strong> {lead.additional_contact_role ? `(${lead.additional_contact_role})` : ''}</p>
+                        {lead.additional_contact_phone && (
+                          <p style={{ color: 'var(--text-secondary)', fontSize: '0.85rem' }}>📞 {lead.additional_contact_phone}</p>
+                        )}
+                        {lead.additional_contact_email && (
+                          <p style={{ color: 'var(--text-muted)', fontSize: '0.82rem' }}>✉️ {lead.additional_contact_email}</p>
+                        )}
                       </div>
+                    )}
+                  </div>
 
-                      {/* Additional Contact if present */}
-                      {(lead?.additional_contact_name || lead?.additional_contact_phone) && (
-                        <div className="glass-panel" style={{ padding: '16px', borderLeft: '3px solid #c084fc' }}>
-                          <h4 style={{ fontSize: '0.85rem', fontWeight: 700, color: '#c084fc', marginBottom: '8px' }}>
-                            Additional Contact
-                          </h4>
-                          <p><strong>{lead.additional_contact_name || 'Contact Person'}</strong> {lead.additional_contact_role ? `(${lead.additional_contact_role})` : ''}</p>
-                          {lead.additional_contact_phone && (
-                            <p style={{ color: 'var(--text-secondary)', fontSize: '0.85rem' }}>📞 {lead.additional_contact_phone}</p>
+                  {/* ERP & Size */}
+                  <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(140px, 1fr))', gap: '14px' }}>
+                    <div style={{ padding: '12px', background: 'rgba(255, 255, 255, 0.02)', borderRadius: 'var(--radius-sm)' }}>
+                      <span style={{ fontSize: '0.75rem', color: 'var(--text-muted)', display: 'block' }}>Student Strength</span>
+                      <strong>{lead?.student_strength || '—'}</strong>
+                    </div>
+
+                    <div style={{ padding: '12px', background: 'rgba(255, 255, 255, 0.02)', borderRadius: 'var(--radius-sm)' }}>
+                      <span style={{ fontSize: '0.75rem', color: 'var(--text-muted)', display: 'block' }}>Current ERP</span>
+                      <strong>{lead?.current_erp === 'yes' ? `YES (${lead.current_erp_name || 'Generic'})` : lead?.current_erp?.toUpperCase()}</strong>
+                    </div>
+
+                    <div style={{ padding: '12px', background: 'rgba(255, 255, 255, 0.02)', borderRadius: 'var(--radius-sm)' }}>
+                      <span style={{ fontSize: '0.75rem', color: 'var(--text-muted)', display: 'block' }}>Expected Start</span>
+                      <strong style={{ color: '#38bdf8' }}>{lead?.expected_start_date || 'Within 1 Month'}</strong>
+                    </div>
+                  </div>
+
+                  {/* Demo Slot & Execution Status Card */}
+                  <div
+                    style={{
+                      padding: '16px',
+                      background: demoOverdue
+                        ? 'rgba(239, 68, 68, 0.08)'
+                        : 'rgba(6, 182, 212, 0.06)',
+                      borderRadius: 'var(--radius-sm)',
+                      border: demoOverdue
+                        ? '1px solid rgba(239, 68, 68, 0.4)'
+                        : `1px dashed ${demoMeta.borderColor}`,
+                      display: 'flex',
+                      flexDirection: 'column',
+                      gap: '12px',
+                    }}
+                  >
+                    <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', flexWrap: 'wrap', gap: '10px' }}>
+                      <div style={{ display: 'flex', flexDirection: 'column', gap: '6px' }}>
+                        <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
+                          <span style={{ fontSize: '0.78rem', color: '#67e8f9', fontWeight: 700, textTransform: 'uppercase' }}>
+                            📅 Demo Slot & Status
+                          </span>
+                          <span
+                            style={{
+                              display: 'inline-flex',
+                              alignItems: 'center',
+                              gap: '4px',
+                              padding: '2px 9px',
+                              borderRadius: '9999px',
+                              fontSize: '0.74rem',
+                              fontWeight: 700,
+                              color: demoMeta.color,
+                              background: demoMeta.bgColor,
+                              border: `1px solid ${demoMeta.borderColor}`,
+                            }}
+                          >
+                            <span>{demoMeta.icon}</span>
+                            <span>{demoMeta.label}</span>
+                          </span>
+                          {demoOverdue && (
+                            <span
+                              style={{
+                                display: 'inline-flex',
+                                alignItems: 'center',
+                                gap: '4px',
+                                padding: '2px 8px',
+                                borderRadius: '9999px',
+                                fontSize: '0.72rem',
+                                fontWeight: 800,
+                                color: '#fca5a5',
+                                background: 'rgba(239, 68, 68, 0.22)',
+                                border: '1px solid rgba(239, 68, 68, 0.45)',
+                              }}
+                            >
+                              ⏰ Overdue
+                            </span>
                           )}
-                          {lead.additional_contact_email && (
-                            <p style={{ color: 'var(--text-muted)', fontSize: '0.82rem' }}>✉️ {lead.additional_contact_email}</p>
+                        </div>
+
+                        <div style={{ fontSize: '0.94rem', fontWeight: 600, color: '#ffffff', display: 'flex', alignItems: 'center', gap: '10px', flexWrap: 'wrap' }}>
+                          {lead?.preferred_slot_date || lead?.preferred_slot_time ? (
+                            <>
+                              <span>
+                                {[formatSlotDate(lead.preferred_slot_date), formatSlotTime(lead.preferred_slot_time)].filter(Boolean).join(' at ')}
+                              </span>
+                              <span style={{ color: 'var(--text-secondary)', fontWeight: 500, fontSize: '0.84rem' }}>
+                                ({getSlotModeIcon(lead.preferred_slot_mode)} {lead.preferred_slot_mode || 'Virtual Meet'})
+                              </span>
+                            </>
+                          ) : (
+                            <span style={{ color: 'var(--text-muted)', fontWeight: 500 }}>No demo slot scheduled yet</span>
+                          )}
+
+                          {sanitizeHttpUrl(lead?.demo_meet_url) && (
+                            <a
+                              href={sanitizeHttpUrl(lead?.demo_meet_url)!}
+                              target="_blank"
+                              rel="noopener noreferrer"
+                              style={{
+                                display: 'inline-flex',
+                                alignItems: 'center',
+                                gap: '4px',
+                                padding: '3px 10px',
+                                borderRadius: '6px',
+                                fontSize: '0.78rem',
+                                fontWeight: 700,
+                                background: 'rgba(56, 189, 248, 0.16)',
+                                color: '#38bdf8',
+                                border: '1px solid rgba(56, 189, 248, 0.35)',
+                                textDecoration: 'none',
+                              }}
+                            >
+                              🎥 Join Meet ↗
+                            </a>
+                          )}
+                        </div>
+
+                        {(lead?.demo_status_reason || lead?.demo_updated_by_name || lead?.demo_completed_at) && (
+                          <div style={{ fontSize: '0.78rem', color: 'var(--text-secondary)', display: 'flex', flexDirection: 'column', gap: '4px' }}>
+                            {lead.demo_completed_at && (
+                              <span style={{ color: '#34d399', fontWeight: 600 }}>
+                                {effectiveDemoStatus === 'completed'
+                                  ? `✅ Completed on ${formatDateTimeIST(lead.demo_completed_at)}`
+                                  : `✓ Prior demo completed on ${formatDateTimeIST(lead.demo_completed_at)}`}
+                              </span>
+                            )}
+                            <div style={{ display: 'flex', flexWrap: 'wrap', gap: '8px' }}>
+                              {lead.demo_status_reason && (
+                                <span>
+                                  <strong style={{ color: '#c7d2fe' }}>Note/Reason:</strong> {lead.demo_status_reason}
+                                </span>
+                              )}
+                              {lead.demo_updated_by_name && (
+                                <span style={{ color: 'var(--text-muted)' }}>
+                                  • Updated by {lead.demo_updated_by_name}
+                                  {lead.demo_updated_at ? ` on ${formatDateTimeIST(lead.demo_updated_at)}` : ''}
+                                </span>
+                              )}
+                            </div>
+                          </div>
+                        )}
+                      </div>
+
+                      {/* Demo Action Controls */}
+                      {(canManageDemoSlot || canCompleteDemo) && (
+                        <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap', alignItems: 'center' }}>
+                          {canCompleteDemo && effectiveDemoStatus !== 'completed' && effectiveDemoStatus !== 'cancelled' && (
+                            <button
+                              type="button"
+                              onClick={() => handleOpenDemoModal('complete')}
+                              className="btn-primary"
+                              style={{
+                                padding: '6px 12px',
+                                fontSize: '0.78rem',
+                                background: 'linear-gradient(135deg, #10b981 0%, #059669 100%)',
+                              }}
+                            >
+                              ✅ Mark Completed
+                            </button>
+                          )}
+                          {canManageDemoSlot && (
+                            <button
+                              type="button"
+                              onClick={() => handleOpenDemoModal('reschedule')}
+                              className="btn-secondary"
+                              style={{
+                                padding: '6px 12px',
+                                fontSize: '0.78rem',
+                                color: '#fbbf24',
+                                borderColor: 'rgba(245, 158, 11, 0.35)',
+                              }}
+                            >
+                              {effectiveDemoStatus === 'completed' || (Boolean(lead?.demo_completed_at) && effectiveDemoStatus === 'cancelled')
+                                ? '🔁 Schedule Follow-up Demo'
+                                : effectiveDemoStatus === 'followup_scheduled'
+                                  ? '🔄 Reschedule Follow-up'
+                                  : effectiveDemoStatus === 'not_scheduled'
+                                    ? '📅 Schedule Demo'
+                                    : '🔄 Reschedule Demo'}
+                            </button>
+                          )}
+                          {canManageDemoSlot && isActiveScheduledDemoStatus(effectiveDemoStatus) && (
+                            <button
+                              type="button"
+                              onClick={() => handleOpenDemoModal('cancel')}
+                              className="btn-secondary"
+                              style={{
+                                padding: '6px 12px',
+                                fontSize: '0.78rem',
+                                color: '#f87171',
+                                borderColor: 'rgba(239, 68, 68, 0.35)',
+                              }}
+                            >
+                              {effectiveDemoStatus === 'followup_scheduled' ? '❌ Cancel Follow-up' : '❌ Cancel Demo'}
+                            </button>
                           )}
                         </div>
                       )}
                     </div>
-
-                    {/* ERP & Size */}
-                    <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(140px, 1fr))', gap: '14px' }}>
-                      <div style={{ padding: '12px', background: 'rgba(255, 255, 255, 0.02)', borderRadius: 'var(--radius-sm)' }}>
-                        <span style={{ fontSize: '0.75rem', color: 'var(--text-muted)', display: 'block' }}>Student Strength</span>
-                        <strong>{lead?.student_strength || '—'}</strong>
-                      </div>
-
-                      <div style={{ padding: '12px', background: 'rgba(255, 255, 255, 0.02)', borderRadius: 'var(--radius-sm)' }}>
-                        <span style={{ fontSize: '0.75rem', color: 'var(--text-muted)', display: 'block' }}>Current ERP</span>
-                        <strong>{lead?.current_erp === 'yes' ? `YES (${lead.current_erp_name || 'Generic'})` : lead?.current_erp?.toUpperCase()}</strong>
-                      </div>
-
-                      <div style={{ padding: '12px', background: 'rgba(255, 255, 255, 0.02)', borderRadius: 'var(--radius-sm)' }}>
-                        <span style={{ fontSize: '0.75rem', color: 'var(--text-muted)', display: 'block' }}>Expected Start</span>
-                        <strong style={{ color: '#38bdf8' }}>{lead?.expected_start_date || 'Within 1 Month'}</strong>
-                      </div>
-                    </div>
-
-                    {/* Connect Slot */}
-                    {(lead?.preferred_slot_date || lead?.preferred_slot_time) && (
-                      <div style={{ padding: '14px', background: 'rgba(99, 102, 241, 0.06)', borderRadius: 'var(--radius-sm)', border: '1px dashed rgba(99, 102, 241, 0.3)' }}>
-                        <span style={{ fontSize: '0.78rem', color: '#c7d2fe', fontWeight: 700, display: 'block', marginBottom: '4px' }}>
-                          📅 Preferred Connect Slot:
-                        </span>
-                        <span style={{ fontSize: '0.9rem' }}>
-                          {[formatSlotDate(lead.preferred_slot_date), formatSlotTime(lead.preferred_slot_time)].filter(Boolean).join(' at ') || 'Flexible timing'} ({lead.preferred_slot_mode || 'Phone/WhatsApp Call'})
-                        </span>
-                      </div>
-                    )}
-
-                    {/* Decision Flow */}
-                    {lead?.decision_flow && (
-                      <div>
-                        <span style={{ fontSize: '0.8rem', color: 'var(--text-muted)', display: 'block', marginBottom: '4px' }}>Decision Flow Notes:</span>
-                        <p style={{ fontSize: '0.88rem', color: 'var(--text-secondary)', background: 'rgba(255, 255, 255, 0.02)', padding: '12px', borderRadius: 'var(--radius-sm)', whiteSpace: 'pre-wrap' }}>
-                          {lead.decision_flow}
-                        </p>
-                      </div>
-                    )}
-
-                    {/* Additional Notes */}
-                    {cleanedAdditionalDetails && (
-                      <div>
-                        <span style={{ fontSize: '0.8rem', color: 'var(--text-muted)', display: 'block', marginBottom: '4px' }}>Additional Notes / Requirements:</span>
-                        <p style={{ fontSize: '0.88rem', color: 'var(--text-secondary)', background: 'rgba(255, 255, 255, 0.02)', padding: '12px', borderRadius: 'var(--radius-sm)', whiteSpace: 'pre-wrap' }}>
-                          {cleanedAdditionalDetails}
-                        </p>
-                      </div>
-                    )}
                   </div>
+
+                  {/* Decision Flow */}
+                  {lead?.decision_flow && (
+                    <div>
+                      <span style={{ fontSize: '0.8rem', color: 'var(--text-muted)', display: 'block', marginBottom: '4px' }}>Decision Flow Notes:</span>
+                      <p style={{ fontSize: '0.88rem', color: 'var(--text-secondary)', background: 'rgba(255, 255, 255, 0.02)', padding: '12px', borderRadius: 'var(--radius-sm)', whiteSpace: 'pre-wrap' }}>
+                        {lead.decision_flow}
+                      </p>
+                    </div>
+                  )}
+
+                  {/* Additional Notes */}
+                  {cleanedAdditionalDetails && (
+                    <div>
+                      <span style={{ fontSize: '0.8rem', color: 'var(--text-muted)', display: 'block', marginBottom: '4px' }}>Additional Notes / Requirements:</span>
+                      <p style={{ fontSize: '0.88rem', color: 'var(--text-secondary)', background: 'rgba(255, 255, 255, 0.02)', padding: '12px', borderRadius: 'var(--radius-sm)', whiteSpace: 'pre-wrap' }}>
+                        {cleanedAdditionalDetails}
+                      </p>
+                    </div>
+                  )}
+                </div>
               )}
 
               {/* TAB 2: PERSONAL NOTES */}
@@ -1136,22 +1474,30 @@ export default function LeadDetailModal({
                                       log.action === 'lead_created'
                                         ? 'rgba(56, 189, 248, 0.15)'
                                         : log.action === 'lead_status_changed'
-                                        ? 'rgba(129, 140, 248, 0.15)'
-                                        : log.action === 'lead_grabbed'
-                                        ? 'rgba(245, 158, 11, 0.15)'
-                                        : log.action === 'lead_reassigned'
-                                        ? 'rgba(192, 132, 252, 0.15)'
-                                        : 'rgba(52, 211, 153, 0.15)',
+                                          ? 'rgba(129, 140, 248, 0.15)'
+                                          : log.action === 'lead_grabbed' || log.action === 'demo_rescheduled'
+                                            ? 'rgba(245, 158, 11, 0.15)'
+                                            : log.action === 'demo_cancelled'
+                                              ? 'rgba(239, 68, 68, 0.15)'
+                                              : log.action === 'demo_scheduled'
+                                                ? 'rgba(6, 182, 212, 0.15)'
+                                                : log.action === 'demo_followup_scheduled' || log.action === 'lead_reassigned'
+                                                  ? 'rgba(192, 132, 252, 0.15)'
+                                                  : 'rgba(52, 211, 153, 0.15)',
                                     color:
                                       log.action === 'lead_created'
                                         ? '#38bdf8'
                                         : log.action === 'lead_status_changed'
-                                        ? '#818cf8'
-                                        : log.action === 'lead_grabbed'
-                                        ? '#f59e0b'
-                                        : log.action === 'lead_reassigned'
-                                        ? '#c084fc'
-                                        : '#34d399',
+                                          ? '#818cf8'
+                                          : log.action === 'lead_grabbed' || log.action === 'demo_rescheduled'
+                                            ? '#f59e0b'
+                                            : log.action === 'demo_cancelled'
+                                              ? '#f87171'
+                                              : log.action === 'demo_scheduled'
+                                                ? '#06b6d4'
+                                                : log.action === 'demo_followup_scheduled' || log.action === 'lead_reassigned'
+                                                  ? '#c084fc'
+                                                  : '#34d399',
                                     border: '1px solid currentColor',
                                   }}
                                 >
@@ -1177,6 +1523,53 @@ export default function LeadDetailModal({
                                     <span>
                                       Reassigned to <strong>{log.metadata.to_manager || log.actor_name}</strong>
                                     </span>
+                                  ) : log.action === 'demo_scheduled' ? (
+                                    <span>
+                                      Demo scheduled for{' '}
+                                      <strong>
+                                        {[formatSlotDate(log.metadata?.to?.date), formatSlotTime(log.metadata?.to?.time)].filter(Boolean).join(' at ') || 'TBD'}
+                                      </strong>{' '}
+                                      ({log.metadata?.to?.mode || 'Virtual Meet'})
+                                    </span>
+                                  ) : log.action === 'demo_followup_scheduled' || log.action === 'demo_rescheduled' ? (
+                                    <div style={{ display: 'flex', flexDirection: 'column', gap: '3px' }}>
+                                      <span>
+                                        {log.action === 'demo_followup_scheduled' ? (
+                                          <strong style={{ color: '#c084fc' }}>🔁 Follow-up Demo scheduled: </strong>
+                                        ) : log.metadata?.is_followup ? (
+                                          'Follow-up Demo rescheduled: '
+                                        ) : (
+                                          'Demo rescheduled: '
+                                        )}
+                                        <span style={{ color: '#f87171', textDecoration: 'line-through' }}>
+                                          {[formatSlotDate(log.metadata?.from?.date), formatSlotTime(log.metadata?.from?.time)].filter(Boolean).join(' ') || 'Previous'}
+                                        </span>{' '}
+                                        ➔{' '}
+                                        <strong style={{ color: '#34d399' }}>
+                                          {[formatSlotDate(log.metadata?.to?.date), formatSlotTime(log.metadata?.to?.time)].filter(Boolean).join(' at ')}
+                                        </strong>{' '}
+                                        ({log.metadata?.to?.mode || 'Virtual Meet'})
+                                      </span>
+                                      {log.metadata?.reason && (
+                                        <span style={{ color: '#fbbf24' }}>Reason: {log.metadata.reason}</span>
+                                      )}
+                                    </div>
+                                  ) : log.action === 'demo_completed' ? (
+                                    <div>
+                                      <span>
+                                        {log.metadata?.is_followup ? 'Follow-up Demo marked ' : 'Demo marked '}
+                                        <strong>Completed</strong>
+                                        {log.metadata?.notes ? ` — Notes: ${log.metadata.notes}` : ''}
+                                      </span>
+                                    </div>
+                                  ) : log.action === 'demo_cancelled' ? (
+                                    <div>
+                                      <span style={{ color: '#fca5a5' }}>
+                                        {log.metadata?.is_followup ? 'Follow-up Demo ' : 'Demo '}
+                                        <strong>Cancelled</strong>
+                                        {log.metadata?.reason ? ` — Reason: ${log.metadata.reason}` : ''}
+                                      </span>
+                                    </div>
                                   ) : log.action === 'lead_updated' ? (
                                     <div style={{ display: 'flex', flexDirection: 'column', gap: '4px' }}>
                                       <span style={{ fontWeight: 600, color: 'var(--text-primary)' }}>
@@ -1322,14 +1715,14 @@ export default function LeadDetailModal({
                                   contract.status === 'active'
                                     ? 'rgba(16, 185, 129, 0.15)'
                                     : contract.status === 'completed'
-                                    ? 'rgba(56, 189, 248, 0.15)'
-                                    : 'rgba(239, 68, 68, 0.15)',
+                                      ? 'rgba(56, 189, 248, 0.15)'
+                                      : 'rgba(239, 68, 68, 0.15)',
                                 color:
                                   contract.status === 'active'
                                     ? '#34d399'
                                     : contract.status === 'completed'
-                                    ? '#38bdf8'
-                                    : '#f87171',
+                                      ? '#38bdf8'
+                                      : '#f87171',
                                 border: '1px solid currentColor',
                               }}
                             >
@@ -1467,18 +1860,18 @@ export default function LeadDetailModal({
                                             inv.status === 'cleared'
                                               ? 'rgba(16, 185, 129, 0.15)'
                                               : inv.status === 'pending'
-                                              ? 'rgba(245, 158, 11, 0.15)'
-                                              : inv.status === 'raised'
-                                              ? 'rgba(56, 189, 248, 0.15)'
-                                              : 'rgba(239, 68, 68, 0.15)',
+                                                ? 'rgba(245, 158, 11, 0.15)'
+                                                : inv.status === 'raised'
+                                                  ? 'rgba(56, 189, 248, 0.15)'
+                                                  : 'rgba(239, 68, 68, 0.15)',
                                           color:
                                             inv.status === 'cleared'
                                               ? '#34d399'
                                               : inv.status === 'pending'
-                                              ? '#fbbf24'
-                                              : inv.status === 'raised'
-                                              ? '#38bdf8'
-                                              : '#f87171',
+                                                ? '#fbbf24'
+                                                : inv.status === 'raised'
+                                                  ? '#38bdf8'
+                                                  : '#f87171',
                                           border: '1px solid currentColor',
                                         }}
                                       >
@@ -1818,8 +2211,8 @@ export default function LeadDetailModal({
                   disabled={
                     isUpdatingStatus ||
                     ((!lead?.manager_id || lead?.status === 'unassigned') &&
-                       pendingStatusChange.to !== 'unassigned' &&
-                       !pendingManagerId)
+                      pendingStatusChange.to !== 'unassigned' &&
+                      !pendingManagerId)
                   }
                   className="btn-primary"
                   style={{
@@ -1827,13 +2220,212 @@ export default function LeadDetailModal({
                       pendingStatusChange.to === 'won'
                         ? 'linear-gradient(135deg, #10b981 0%, #059669 100%)'
                         : pendingStatusChange.to === 'lost' || pendingStatusChange.to === 'unassigned'
-                        ? 'linear-gradient(135deg, #ef4444 0%, #dc2626 100%)'
-                        : undefined,
+                          ? 'linear-gradient(135deg, #ef4444 0%, #dc2626 100%)'
+                          : undefined,
                   }}
                 >
                   {isUpdatingStatus ? 'Updating Stage...' : '✓ Confirm Stage Change'}
                 </button>
               </div>
+            </div>
+          </div>
+        )}
+
+        {/* DEMO LIFECYCLE ACTION MODAL (COMPLETE / RESCHEDULE / CANCEL) */}
+        {demoActionModal && (
+          <div
+            style={{
+              position: 'fixed',
+              inset: 0,
+              background: 'rgba(0, 0, 0, 0.78)',
+              zIndex: 1360,
+              display: 'flex',
+              alignItems: 'center',
+              justifyContent: 'center',
+              padding: '20px',
+            }}
+          >
+            <div
+              className="glass-panel"
+              style={{
+                width: '100%',
+                maxWidth: '480px',
+                padding: '24px',
+                background: '#0b1120',
+                border: '1px solid rgba(255, 255, 255, 0.16)',
+              }}
+            >
+              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '12px' }}>
+                <h3 style={{ fontSize: '1.15rem', fontWeight: 800, margin: 0 }}>
+                  {demoActionModal === 'complete'
+                    ? (effectiveDemoStatus === 'followup_scheduled' ? '✅ Mark Follow-up Demo Completed' : '✅ Mark Demo Completed')
+                    : demoActionModal === 'reschedule'
+                      ? (effectiveDemoStatus === 'completed' || (Boolean(lead?.demo_completed_at) && effectiveDemoStatus === 'cancelled')
+                        ? '🔁 Schedule Follow-up Demo'
+                        : effectiveDemoStatus === 'followup_scheduled'
+                          ? '🔄 Reschedule Follow-up Demo'
+                          : effectiveDemoStatus === 'not_scheduled'
+                            ? '📅 Schedule Demo Slot'
+                            : '🔄 Reschedule Demo Slot')
+                      : (effectiveDemoStatus === 'followup_scheduled' ? '❌ Cancel Follow-up Demo' : '❌ Cancel Scheduled Demo')}
+                </h3>
+                <button
+                  type="button"
+                  onClick={() => setDemoActionModal(null)}
+                  style={{ background: 'none', border: 'none', color: 'var(--text-muted)', fontSize: '1.2rem', cursor: 'pointer' }}
+                >
+                  ✕
+                </button>
+              </div>
+
+              <p style={{ fontSize: '0.84rem', color: 'var(--text-secondary)', marginBottom: '16px', lineHeight: 1.45 }}>
+                {demoActionModal === 'complete'
+                  ? `Confirm that the ${effectiveDemoStatus === 'followup_scheduled' ? 'follow-up demo' : 'demo'} for ${lead?.institute_name} (${lead?.lead_code}) has been conducted.${lead?.manager_id && lead?.status === 'assigned' ? ' Lead stage will automatically advance to In Discussion.' : ''}`
+                  : demoActionModal === 'reschedule'
+                    ? (effectiveDemoStatus === 'completed' || (Boolean(lead?.demo_completed_at) && effectiveDemoStatus === 'cancelled')
+                      ? `Schedule a follow-up demo for ${lead?.institute_name} (${lead?.lead_code}). The prior demo completion timestamp stays preserved in history.`
+                      : `Select the new Demo Date, Time, and Mode for ${lead?.institute_name} (${lead?.lead_code}). Previous slot details will be logged in the audit timeline.`)
+                    : `Cancelling this ${effectiveDemoStatus === 'followup_scheduled' ? 'follow-up demo' : 'demo'} will NOT mark the lead as Lost. You or the team can reschedule a new demo anytime.`}
+              </p>
+
+              {demoActionError && (
+                <div style={{ padding: '10px 12px', background: 'rgba(239, 68, 68, 0.15)', border: '1px solid rgba(239, 68, 68, 0.35)', color: '#fca5a5', borderRadius: '6px', fontSize: '0.82rem', marginBottom: '14px' }}>
+                  {demoActionError}
+                </div>
+              )}
+
+              <form onSubmit={handleSubmitDemoAction} style={{ display: 'flex', flexDirection: 'column', gap: '12px' }}>
+                {demoActionModal === 'reschedule' && (
+                  <>
+                    <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '12px' }}>
+                      <div>
+                        <label style={{ display: 'block', fontSize: '0.78rem', fontWeight: 600, color: 'var(--text-muted)', marginBottom: '4px' }}>
+                          New Demo Date <span style={{ color: '#ef4444' }}>*</span>
+                        </label>
+                        <input
+                          type="date"
+                          required
+                          value={demoActionForm.date}
+                          onChange={(e) => setDemoActionForm({ ...demoActionForm, date: e.target.value })}
+                          className="input-field"
+                          style={{ colorScheme: 'dark', background: '#0f172a' }}
+                        />
+                      </div>
+                      <div>
+                        <label style={{ display: 'block', fontSize: '0.78rem', fontWeight: 600, color: 'var(--text-muted)', marginBottom: '4px' }}>
+                          New Demo Time <span style={{ color: '#ef4444' }}>*</span>
+                        </label>
+                        <input
+                          type="time"
+                          required
+                          value={demoActionForm.time}
+                          onChange={(e) => setDemoActionForm({ ...demoActionForm, time: e.target.value })}
+                          className="input-field"
+                          style={{ colorScheme: 'dark', background: '#0f172a' }}
+                        />
+                      </div>
+                    </div>
+
+                    <div>
+                      <label style={{ display: 'block', fontSize: '0.78rem', fontWeight: 600, color: 'var(--text-muted)', marginBottom: '4px' }}>
+                        Demo Mode <span style={{ color: '#ef4444' }}>*</span>
+                      </label>
+                      <select
+                        value={demoActionForm.mode}
+                        onChange={(e) =>
+                          setDemoActionForm({
+                            ...demoActionForm,
+                            mode: e.target.value,
+                            meet_url: e.target.value === 'Virtual Meet' ? demoActionForm.meet_url : '',
+                          })
+                        }
+                        className="input-field"
+                        style={{ background: '#0f172a' }}
+                      >
+                        {ACTIVE_DEMO_MODES.map((m) => (
+                          <option key={m} value={m}>
+                            {m}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+
+                    {demoActionForm.mode === 'Virtual Meet' && (
+                      <div>
+                        <label style={{ display: 'block', fontSize: '0.78rem', fontWeight: 600, color: 'var(--text-muted)', marginBottom: '4px' }}>
+                          Demo Meeting URL
+                        </label>
+                        <input
+                          type="url"
+                          placeholder="https://meet.google.com/..."
+                          value={demoActionForm.meet_url}
+                          onChange={(e) => setDemoActionForm({ ...demoActionForm, meet_url: e.target.value })}
+                          className="input-field"
+                          style={{ background: '#0f172a' }}
+                        />
+                      </div>
+                    )}
+                  </>
+                )}
+
+                <div>
+                  <label style={{ display: 'block', fontSize: '0.78rem', fontWeight: 600, color: 'var(--text-muted)', marginBottom: '4px' }}>
+                    {demoActionModal === 'complete'
+                      ? 'Demo Outcome / Feedback Notes (Optional)'
+                      : demoActionModal === 'reschedule'
+                        ? (effectiveDemoStatus === 'completed' || (Boolean(lead?.demo_completed_at) && effectiveDemoStatus === 'cancelled')
+                          ? 'Follow-up Demo Objective / Reason *'
+                          : 'Reason for Rescheduling *')
+                        : 'Reason for Cancellation *'}
+                  </label>
+                  <textarea
+                    rows={3}
+                    required={demoActionModal !== 'complete'}
+                    placeholder={
+                      demoActionModal === 'complete'
+                        ? 'e.g. Demonstrated Fee & Attendance modules; Principal asked for pricing proposal...'
+                        : demoActionModal === 'reschedule'
+                          ? 'e.g. Principal requested evening slot after school hours...'
+                          : 'e.g. Management unavailable today, will confirm next week...'
+                    }
+                    value={demoActionForm.reason}
+                    onChange={(e) => setDemoActionForm({ ...demoActionForm, reason: e.target.value })}
+                    className="input-field"
+                    style={{ background: '#0f172a', resize: 'vertical' }}
+                  />
+                </div>
+
+                <div style={{ display: 'flex', justifyContent: 'flex-end', gap: '10px', marginTop: '6px' }}>
+                  <button type="button" onClick={() => setDemoActionModal(null)} className="btn-secondary" disabled={isSubmittingDemoAction}>
+                    Close
+                  </button>
+                  <button
+                    type="submit"
+                    disabled={isSubmittingDemoAction}
+                    className="btn-primary"
+                    style={{
+                      background:
+                        demoActionModal === 'complete'
+                          ? 'linear-gradient(135deg, #10b981 0%, #059669 100%)'
+                          : demoActionModal === 'cancel'
+                            ? 'linear-gradient(135deg, #ef4444 0%, #dc2626 100%)'
+                            : undefined,
+                    }}
+                  >
+                    {isSubmittingDemoAction
+                      ? 'Saving...'
+                      : demoActionModal === 'complete'
+                        ? 'Confirm Completed ✓'
+                        : demoActionModal === 'reschedule'
+                          ? (effectiveDemoStatus === 'completed' || (Boolean(lead?.demo_completed_at) && effectiveDemoStatus === 'cancelled')
+                            ? 'Schedule Follow-up ✓'
+                            : effectiveDemoStatus === 'followup_scheduled'
+                              ? 'Update Follow-up ✓'
+                              : 'Confirm Reschedule ✓')
+                          : (effectiveDemoStatus === 'followup_scheduled' ? 'Confirm Cancel Follow-up' : 'Confirm Cancel Demo')}
+                  </button>
+                </div>
+              </form>
             </div>
           </div>
         )}

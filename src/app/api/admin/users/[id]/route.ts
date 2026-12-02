@@ -49,6 +49,7 @@ export async function GET(
     const leads = await sql`
       SELECT l.id, l.lead_code, l.institute_name, l.institute_type, l.city, l.country,
              l.status, l.deal_value, l.preferred_slot_date, l.preferred_slot_time, l.preferred_slot_mode,
+             l.demo_status, l.demo_meet_url,
              l.manager_id, l.owner_id, l.promoter_id, l.created_at,
              u_mgr.name as manager_name, u_mgr.user_code as manager_code,
              u_owner.name as owner_name, u_owner.user_code as owner_code,
@@ -282,6 +283,8 @@ export async function GET(
         SELECT b.id, b.place_id, b.name, b.city, b.area, b.primary_phone, b.alternative_phone,
                b.rating, b.rating_count, b.status, b.assigned_at, b.last_contacted_at,
                b.callback_at, b.notes, b.converted_lead_id, l.lead_code as converted_lead_code,
+               l.status as converted_lead_status, l.demo_status as converted_demo_status,
+               l.preferred_slot_date as converted_demo_date, l.preferred_slot_time as converted_demo_time,
                b.maps_url, b.created_at, b.updated_at
         FROM db_businesses b
         LEFT JOIN leads l ON b.converted_lead_id = l.id

@@ -32,6 +32,8 @@ export async function GET(req: NextRequest) {
     if (status !== 'all') {
       if (status === 'fresh') {
         conditions.push(`(b.status = 'fresh' OR b.status = 'unassigned') AND b.assigned_to_user_id IS NULL`);
+      } else if (status === 'demo_scheduled') {
+        conditions.push(`b.status = 'converted_to_lead' AND l.demo_status IN ('scheduled', 'rescheduled', 'followup_scheduled')`);
       } else {
         conditions.push(`b.status = ${pushParam(params, status)}`);
       }
@@ -98,6 +100,7 @@ export async function GET(req: NextRequest) {
     const countQuery = await sql.query(`
       SELECT COUNT(*)::int as filtered_total
       FROM db_businesses b
+      LEFT JOIN leads l ON b.converted_lead_id = l.id
       WHERE ${whereClause}
     `, filterParams);
     const totalFiltered = countQuery[0]?.filtered_total || 0;
@@ -142,7 +145,12 @@ export async function GET(req: NextRequest) {
         u.user_code as assigned_user_code,
         u.role as assigned_user_role,
         l.lead_code as converted_lead_code,
-        l.status as converted_lead_status
+        l.status as converted_lead_status,
+        l.demo_status as converted_demo_status,
+        l.preferred_slot_date as converted_demo_date,
+        l.preferred_slot_time as converted_demo_time,
+        l.preferred_slot_mode as converted_demo_mode,
+        l.demo_meet_url as converted_demo_meet_url
       FROM db_businesses b
       LEFT JOIN users u ON b.assigned_to_user_id = u.id
       LEFT JOIN leads l ON b.converted_lead_id = l.id

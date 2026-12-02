@@ -20,7 +20,7 @@ export async function POST(
       return NextResponse.json({ error: 'Target manager ID is required.' }, { status: 400 });
     }
 
-    const leadRes = await sql`SELECT id, lead_code, manager_id FROM leads WHERE id = ${id} LIMIT 1`;
+    const leadRes = await sql`SELECT id, lead_code, manager_id, status, demo_status FROM leads WHERE id = ${id} LIMIT 1`;
     if (leadRes.length === 0) {
       return NextResponse.json({ error: 'Lead not found.' }, { status: 404 });
     }
@@ -60,9 +60,12 @@ export async function POST(
 
     const updateRes = await sql`
       UPDATE leads
-      SET manager_id = ${targetUser.id}, status = 'assigned', updated_at = NOW()
+      SET
+        manager_id = ${targetUser.id},
+        status = CASE WHEN status IN ('unassigned', 'demo_scheduled') THEN 'assigned' ELSE status END,
+        updated_at = NOW()
       WHERE id = ${id}
-      RETURNING id, lead_code, manager_id
+      RETURNING id, lead_code, manager_id, status, demo_status
     `;
 
     // Audit log

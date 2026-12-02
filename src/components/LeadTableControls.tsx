@@ -1,13 +1,15 @@
 'use client';
 
 import React, { useState, useRef, useEffect } from 'react';
-import { LEAD_STATUSES } from '@/lib/leadStatuses';
+import { LEAD_STATUSES, DEMO_STATUSES } from '@/lib/leadStatuses';
 
 export interface LeadTableControlsProps {
   search: string;
   onSearchChange: (search: string) => void;
   selectedStatuses: string[];
   onStatusesChange: (statuses: string[]) => void;
+  demoFilter?: string;
+  onDemoFilterChange?: (demoFilter: string) => void;
   sortBy: string;
   onSortChange: (sortBy: string) => void;
   onClearAll: () => void;
@@ -15,6 +17,7 @@ export interface LeadTableControlsProps {
   totalCount?: number;
   filteredCount?: number;
   showStatusFilter?: boolean;
+  showDemoFilter?: boolean;
 }
 
 export default function LeadTableControls({
@@ -22,6 +25,8 @@ export default function LeadTableControls({
   onSearchChange,
   selectedStatuses,
   onStatusesChange,
+  demoFilter = 'all',
+  onDemoFilterChange,
   sortBy,
   onSortChange,
   onClearAll,
@@ -29,6 +34,7 @@ export default function LeadTableControls({
   totalCount,
   filteredCount,
   showStatusFilter = true,
+  showDemoFilter = true,
 }: LeadTableControlsProps) {
   const [isStatusOpen, setIsStatusOpen] = useState(false);
   const statusPopoverRef = useRef<HTMLDivElement>(null);
@@ -47,7 +53,11 @@ export default function LeadTableControls({
   const allStatusIds = LEAD_STATUSES.map((s) => s.id);
   const isAllSelected = selectedStatuses.length === allStatusIds.length;
   const isNoneSelected = selectedStatuses.length === 0;
-  const isFiltered = Boolean(search.trim()) || !isAllSelected || sortBy !== 'created_desc';
+  const isFiltered =
+    Boolean(search.trim()) ||
+    !isAllSelected ||
+    (showDemoFilter && Boolean(onDemoFilterChange) && demoFilter !== 'all') ||
+    sortBy !== 'created_desc';
 
   const toggleStatus = (id: string) => {
     let newSelection: string[];
@@ -294,6 +304,38 @@ export default function LeadTableControls({
         </div>
         )}
 
+        {/* Demo Status Filter Dropdown */}
+        {showDemoFilter && onDemoFilterChange && (
+          <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
+            <span style={{ fontSize: '0.8rem', color: 'var(--text-muted)', fontWeight: 500 }}>Demo:</span>
+            <select
+              value={demoFilter}
+              onChange={(e) => onDemoFilterChange(e.target.value)}
+              className="input-field"
+              style={{
+                padding: '7px 12px',
+                fontSize: '0.82rem',
+                fontWeight: 600,
+                cursor: 'pointer',
+                width: 'auto',
+                background: '#0f172a',
+                border: demoFilter !== 'all' ? '1px solid #06b6d4' : '1px solid var(--border-subtle)',
+                color: demoFilter !== 'all' ? '#67e8f9' : 'var(--text-primary)',
+              }}
+            >
+              <option value="all">All Demos</option>
+              <option value="today">🔥 Today&apos;s Demos (IST)</option>
+              <option value="upcoming">📆 Upcoming Demos</option>
+              <option value="overdue">⏰ Overdue Demos</option>
+              {DEMO_STATUSES.map((ds) => (
+                <option key={ds.id} value={ds.id}>
+                  {ds.icon} {ds.label}
+                </option>
+              ))}
+            </select>
+          </div>
+        )}
+
         {/* Sort Dropdown */}
         <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
           <span style={{ fontSize: '0.8rem', color: 'var(--text-muted)', fontWeight: 500 }}>Sort:</span>
@@ -314,6 +356,8 @@ export default function LeadTableControls({
           >
             <option value="created_desc">🕒 Created (Newest First)</option>
             <option value="created_asc">🕒 Created (Oldest First)</option>
+            <option value="demo_asc">📅 Demo Date (Earliest First)</option>
+            <option value="demo_desc">📅 Demo Date (Latest First)</option>
             <option value="updated_desc">🔄 Updated (Most Recent)</option>
             <option value="updated_asc">🔄 Updated (Oldest First)</option>
           </select>

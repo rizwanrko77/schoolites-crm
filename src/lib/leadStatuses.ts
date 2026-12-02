@@ -23,23 +23,7 @@ export const LEAD_STATUSES: LeadStatusConfig[] = [
     color: '#38bdf8',
     bgColor: 'rgba(56, 189, 248, 0.15)',
     borderColor: 'rgba(56, 189, 248, 0.35)',
-    description: 'Assigned to a Lead Manager; discovery and initial contact pending',
-  },
-  {
-    id: 'demo_scheduled',
-    label: 'Demo Scheduled',
-    color: '#06b6d4',
-    bgColor: 'rgba(6, 182, 212, 0.15)',
-    borderColor: 'rgba(6, 182, 212, 0.35)',
-    description: 'Product demonstration slot booked with school stakeholders',
-  },
-  {
-    id: 'demo_completed',
-    label: 'Demo Completed',
-    color: '#14b8a6',
-    bgColor: 'rgba(20, 184, 166, 0.15)',
-    borderColor: 'rgba(20, 184, 166, 0.35)',
-    description: 'Product walk-through delivered; gathering school feedback and requirements',
+    description: 'Assigned to a Lead Manager; demo coordination and discovery active',
   },
   {
     id: 'in_discussion',
@@ -108,10 +92,40 @@ export const STATUS_COLOR_MAP: Record<string, string> = LEAD_STATUSES.reduce((ac
   return acc;
 }, {} as Record<string, string>);
 
+/**
+ * Filter saved browser status lists against active LEAD_STATUSES so legacy IDs
+ * removed in schema upgrades do not break stage filter state.
+ */
+export function sanitizeSavedStatuses(raw: unknown): string[] {
+  if (!Array.isArray(raw)) return ALL_STATUS_IDS;
+  const valid = raw.filter((id): id is string => typeof id === 'string' && ALL_STATUS_IDS.includes(id));
+  return valid.length > 0 ? valid : ALL_STATUS_IDS;
+}
+
 export function getStatusMeta(statusId?: string | null): LeadStatusConfig {
   const normalized = (statusId || '').toLowerCase().trim();
   const found = LEAD_STATUSES.find((s) => s.id === normalized);
   if (found) return found;
+
+  // Preserve visual styling for legacy demo_* statuses in historical audit logs
+  if (normalized === 'demo_scheduled') {
+    return {
+      id: 'demo_scheduled',
+      label: 'Demo Scheduled',
+      color: '#06b6d4',
+      bgColor: 'rgba(6, 182, 212, 0.15)',
+      borderColor: 'rgba(6, 182, 212, 0.35)',
+    };
+  }
+  if (normalized === 'demo_completed') {
+    return {
+      id: 'demo_completed',
+      label: 'Demo Completed',
+      color: '#14b8a6',
+      bgColor: 'rgba(20, 184, 166, 0.15)',
+      borderColor: 'rgba(20, 184, 166, 0.35)',
+    };
+  }
 
   const formattedLabel = (statusId || 'Unknown').replace(/_/g, ' ').replace(/\b\w/g, (c) => c.toUpperCase());
   return {
@@ -121,4 +135,113 @@ export function getStatusMeta(statusId?: string | null): LeadStatusConfig {
     bgColor: 'rgba(148, 163, 184, 0.15)',
     borderColor: 'rgba(148, 163, 184, 0.35)',
   };
+}
+
+export interface DemoStatusConfig {
+  id: 'not_scheduled' | 'scheduled' | 'rescheduled' | 'followup_scheduled' | 'completed' | 'cancelled';
+  label: string;
+  shortLabel: string;
+  icon: string;
+  color: string;
+  bgColor: string;
+  borderColor: string;
+}
+
+export const DEMO_STATUSES: DemoStatusConfig[] = [
+  {
+    id: 'scheduled',
+    label: 'Demo Scheduled',
+    shortLabel: 'Scheduled',
+    icon: '📅',
+    color: '#06b6d4',
+    bgColor: 'rgba(6, 182, 212, 0.15)',
+    borderColor: 'rgba(6, 182, 212, 0.35)',
+  },
+  {
+    id: 'rescheduled',
+    label: 'Demo Rescheduled',
+    shortLabel: 'Rescheduled',
+    icon: '🔄',
+    color: '#fbbf24',
+    bgColor: 'rgba(245, 158, 11, 0.15)',
+    borderColor: 'rgba(245, 158, 11, 0.35)',
+  },
+  {
+    id: 'followup_scheduled',
+    label: 'Follow-up Demo',
+    shortLabel: 'Follow-up Demo',
+    icon: '🔁',
+    color: '#c084fc',
+    bgColor: 'rgba(168, 85, 247, 0.16)',
+    borderColor: 'rgba(168, 85, 247, 0.4)',
+  },
+  {
+    id: 'completed',
+    label: 'Demo Completed',
+    shortLabel: 'Completed',
+    icon: '✅',
+    color: '#34d399',
+    bgColor: 'rgba(16, 185, 129, 0.15)',
+    borderColor: 'rgba(16, 185, 129, 0.35)',
+  },
+  {
+    id: 'cancelled',
+    label: 'Demo Cancelled',
+    shortLabel: 'Cancelled',
+    icon: '❌',
+    color: '#f87171',
+    bgColor: 'rgba(239, 68, 68, 0.15)',
+    borderColor: 'rgba(239, 68, 68, 0.35)',
+  },
+  {
+    id: 'not_scheduled',
+    label: 'Not Scheduled',
+    shortLabel: 'Unscheduled',
+    icon: '⏳',
+    color: '#94a3b8',
+    bgColor: 'rgba(148, 163, 184, 0.12)',
+    borderColor: 'rgba(148, 163, 184, 0.3)',
+  },
+];
+
+export function getDemoStatusMeta(demoStatus?: string | null): DemoStatusConfig {
+  const normalized = (demoStatus || 'not_scheduled').toLowerCase().trim();
+  const found = DEMO_STATUSES.find((d) => d.id === normalized);
+  return found || DEMO_STATUSES[DEMO_STATUSES.length - 1];
+}
+
+export const ACTIVE_DEMO_MODES = ['Virtual Meet', 'Phone/WhatsApp Call', 'In-Person Visit', 'Unsure'] as const;
+
+export const VALID_DEMO_MODES = [
+  'Virtual Meet',
+  'Phone/WhatsApp Call',
+  'In-Person Visit',
+  'Unsure',
+  'Call',
+  'Meeting',
+  'Other',
+] as const;
+
+/**
+ * Normalize a lead's demo_status taking legacy lead.status rows into account during transition.
+ */
+export function resolveEffectiveDemoStatus(
+  demoStatus?: string | null,
+  leadStatus?: string | null,
+  hasSlotDate?: boolean
+): DemoStatusConfig['id'] {
+  const ds = (demoStatus || '').toLowerCase().trim();
+  if (
+    ds === 'scheduled' ||
+    ds === 'rescheduled' ||
+    ds === 'followup_scheduled' ||
+    ds === 'completed' ||
+    ds === 'cancelled'
+  ) {
+    return ds;
+  }
+  const ls = (leadStatus || '').toLowerCase().trim();
+  if (ls === 'demo_completed') return 'completed';
+  if (ls === 'demo_scheduled' || hasSlotDate) return 'scheduled';
+  return 'not_scheduled';
 }

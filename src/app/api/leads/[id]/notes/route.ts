@@ -12,6 +12,10 @@ export async function POST(
       return NextResponse.json({ error: 'Unauthorized: Session required.' }, { status: 401 });
     }
 
+    if (user.role === 'promoter') {
+      return NextResponse.json({ error: 'Unauthorized: Promoters cannot add internal notes.' }, { status: 403 });
+    }
+
     const { id } = await params;
     const body = await req.json();
     const { content, visibility } = body;
@@ -20,8 +24,27 @@ export async function POST(
       return NextResponse.json({ error: 'Note content cannot be empty.' }, { status: 400 });
     }
 
+    const leadRes = await sql`SELECT id, owner_id, manager_id FROM leads WHERE id = ${id} LIMIT 1`;
+    if (leadRes.length === 0) {
+      return NextResponse.json({ error: 'Lead not found.' }, { status: 404 });
+    }
+    const lead = leadRes[0];
+
     const validVisibility = ['personal', 'global'];
     const finalVisibility = validVisibility.includes(visibility) ? visibility : 'personal';
+
+    // Personal notes are restricted to Admin, Lead Creator (owner), or Assigned Lead Manager
+    if (
+      finalVisibility === 'personal' &&
+      user.role !== 'admin' &&
+      lead.owner_id !== user.id &&
+      lead.manager_id !== user.id
+    ) {
+      return NextResponse.json(
+        { error: 'Please grab/claim this lead before adding Personal Notes.' },
+        { status: 403 }
+      );
+    }
 
     const insertRes = await sql`
       INSERT INTO record_notes (record_type, record_id, author_id, visibility, content)

@@ -6,11 +6,20 @@ import CreateLeadModal from '@/components/CreateLeadModal';
 import LeadDetailModal from '@/components/LeadDetailModal';
 import LeadTableControls from '@/components/LeadTableControls';
 import ActorShell, { NavItem } from '@/components/ActorShell';
-import { formatSlotDate, formatSlotTime, getSlotModeIcon } from '@/lib/slotFormat';
-import { LEAD_STATUSES, getStatusMeta, ALL_STATUS_IDS } from '@/lib/leadStatuses';
+import DemoSlotCell from '@/components/DemoSlotCell';
+import { compareDemoSlots } from '@/lib/slotFormat';
+import {
+  LEAD_STATUSES,
+  getStatusMeta,
+  ALL_STATUS_IDS,
+  sanitizeSavedStatuses,
+  getDemoStatusMeta,
+  resolveEffectiveDemoStatus,
+} from '@/lib/leadStatuses';
 import { usePipelineAutoSync } from '@/hooks/usePipelineAutoSync';
 import ActorBusinessLedger from '@/components/ActorBusinessLedger';
 import ActorDatabaseWorkspace from '@/components/ActorDatabaseWorkspace';
+import ActorDashboardPanel from '@/components/ActorDashboardPanel';
 
 interface Enquiry {
   id: string;
@@ -32,6 +41,11 @@ interface Enquiry {
   converted_lead_id?: string | null;
   lead_code?: string | null;
   lead_status?: string | null;
+  lead_demo_status?: string | null;
+  lead_demo_date?: string | null;
+  lead_demo_time?: string | null;
+  lead_demo_mode?: string | null;
+  lead_demo_meet_url?: string | null;
   lead_deal_value?: number | string | null;
   owner_name?: string | null;
   owner_code?: string | null;
@@ -74,8 +88,8 @@ export default function PartnerWorkspace({ roleTitle, roleBadgeClass, roleColor 
   const [enquiries, setEnquiries] = useState<Enquiry[]>([]);
   const [myLeads, setMyLeads] = useState<any[]>([]);
   const [assets, setAssets] = useState<Asset[]>([]);
-  type PartnerTabType = 'enquiries' | 'leads' | 'assets' | 'business' | 'database';
-  const [activeTab, setActiveTabState] = useState<PartnerTabType>('enquiries');
+  type PartnerTabType = 'dashboard' | 'database' | 'leads' | 'enquiries' | 'assets' | 'business';
+  const [activeTab, setActiveTabState] = useState<PartnerTabType>('dashboard');
 
   const setActiveTab = (tab: PartnerTabType) => {
     setActiveTabState(tab);
@@ -89,8 +103,10 @@ export default function PartnerWorkspace({ roleTitle, roleBadgeClass, roleColor 
   const [toastMsg, setToastMsg] = useState('');
 
   // Leads Filter & Sort State with sessionStorage persistence
+  const [prefsHydrated, setPrefsHydrated] = useState(false);
   const [leadSearch, setLeadSearch] = useState('');
   const [selectedStatuses, setSelectedStatuses] = useState<string[]>(ALL_STATUS_IDS);
+  const [demoFilter, setDemoFilter] = useState<string>('all');
   const [sortBy, setSortBy] = useState<string>('created_desc');
   const [columnSort, setColumnSort] = useState<{ column: string; direction: 'asc' | 'desc' } | null>(null);
 
@@ -99,7 +115,7 @@ export default function PartnerWorkspace({ roleTitle, roleBadgeClass, roleColor 
     if (typeof window === 'undefined') return;
 
     const paramTab = new URLSearchParams(window.location.search).get('tab') as PartnerTabType;
-    const validTabs: PartnerTabType[] = ['enquiries', 'leads', 'assets', 'business', 'database'];
+    const validTabs: PartnerTabType[] = ['dashboard', 'database', 'leads', 'enquiries', 'assets', 'business'];
     if (paramTab && validTabs.includes(paramTab)) {
       setActiveTabState(paramTab);
     }
@@ -110,17 +126,13 @@ export default function PartnerWorkspace({ roleTitle, roleBadgeClass, roleColor 
 
       const savedStatuses = sessionStorage.getItem('partner_leads_statuses');
       if (savedStatuses) {
-        const parsed = JSON.parse(savedStatuses);
-        if (Array.isArray(parsed) && parsed.length > 0) {
-          setSelectedStatuses(parsed);
-        } else {
-          setSelectedStatuses(ALL_STATUS_IDS);
-        }
+        setSelectedStatuses(sanitizeSavedStatuses(JSON.parse(savedStatuses)));
       }
 
       const savedSort = sessionStorage.getItem('partner_leads_sort');
       if (savedSort) setSortBy(savedSort);
     } catch {}
+    setPrefsHydrated(true);
   }, []);
 
   // Asset Carousel & Lightbox States
@@ -133,6 +145,8 @@ export default function PartnerWorkspace({ roleTitle, roleBadgeClass, roleColor 
   const [selectedEnquiry, setSelectedEnquiry] = useState<Enquiry | null>(null);
   const [enquiryToConvert, setEnquiryToConvert] = useState<Enquiry | null>(null);
   const [placeToConvert, setPlaceToConvert] = useState<any | null>(null);
+  const [dbRefreshKey, setDbRefreshKey] = useState(0);
+  const [dashboardRefreshKey, setDashboardRefreshKey] = useState(0);
   const [isLeadModalOpen, setIsLeadModalOpen] = useState(false);
   const [selectedLeadId, setSelectedLeadId] = useState<string | null>(null);
 
@@ -154,16 +168,15 @@ export default function PartnerWorkspace({ roleTitle, roleBadgeClass, roleColor 
     }
   }, [selectedEnquiry]);
 
-  // Persist filter preferences
+  // Persist filter preferences only after mount hydration
   useEffect(() => {
-    if (typeof window !== 'undefined') {
-      try {
-        sessionStorage.setItem('partner_leads_search', leadSearch);
-        sessionStorage.setItem('partner_leads_statuses', JSON.stringify(selectedStatuses));
-        sessionStorage.setItem('partner_leads_sort', sortBy);
-      } catch {}
-    }
-  }, [leadSearch, selectedStatuses, sortBy]);
+    if (!prefsHydrated || typeof window === 'undefined') return;
+    try {
+      sessionStorage.setItem('partner_leads_search', leadSearch);
+      sessionStorage.setItem('partner_leads_statuses', JSON.stringify(selectedStatuses));
+      sessionStorage.setItem('partner_leads_sort', sortBy);
+    } catch {}
+  }, [prefsHydrated, leadSearch, selectedStatuses, sortBy]);
 
   const fetchEnquiries = async () => {
     try {
@@ -199,6 +212,7 @@ export default function PartnerWorkspace({ roleTitle, roleBadgeClass, roleColor 
       if (effectiveStatuses.length < ALL_STATUS_IDS.length) {
         params.append('statuses', effectiveStatuses.join(','));
       }
+      if (demoFilter !== 'all') params.append('demo_filter', demoFilter);
       params.append('sort_by', sortBy);
 
       const res = await fetch(`/api/leads?${params.toString()}`);
@@ -212,7 +226,9 @@ export default function PartnerWorkspace({ roleTitle, roleBadgeClass, roleColor 
   };
 
   usePipelineAutoSync(() => {
-    if (activeTab === 'leads') {
+    if (activeTab === 'dashboard') {
+      setDashboardRefreshKey((k) => k + 1);
+    } else if (activeTab === 'leads') {
       fetchMyLeads();
     } else if (activeTab === 'enquiries') {
       fetchEnquiries();
@@ -220,15 +236,16 @@ export default function PartnerWorkspace({ roleTitle, roleBadgeClass, roleColor 
     }
   });
 
-  // Refetch leads when tab or search/filter changes
+  // Refetch leads when tab or search/filter changes (after URL/sessionStorage hydration)
   useEffect(() => {
+    if (!prefsHydrated) return;
     if (activeTab === 'leads') {
       const timer = setTimeout(() => {
         fetchMyLeads();
       }, 200);
       return () => clearTimeout(timer);
     }
-  }, [activeTab, leadSearch, selectedStatuses, sortBy]);
+  }, [prefsHydrated, activeTab, leadSearch, selectedStatuses, demoFilter, sortBy]);
 
   // Column Header Sorting
   const sortedMyLeads = useMemo(() => {
@@ -240,7 +257,9 @@ export default function PartnerWorkspace({ roleTitle, roleBadgeClass, roleColor 
     sorted.sort((a, b) => {
       if (column === 'lead_code') return a.lead_code.localeCompare(b.lead_code) * modifier;
       if (column === 'institute') return a.institute_name.localeCompare(b.institute_name) * modifier;
-      if (column === 'slot') return (a.preferred_slot_date || '').localeCompare(b.preferred_slot_date || '') * modifier;
+      if (column === 'slot') {
+        return compareDemoSlots(a.preferred_slot_date, a.preferred_slot_time, b.preferred_slot_date, b.preferred_slot_time, direction);
+      }
       if (column === 'status') return (a.status || '').localeCompare(b.status || '') * modifier;
       if (column === 'manager') return (a.manager_name || 'Unassigned').localeCompare(b.manager_name || 'Unassigned') * modifier;
       return 0;
@@ -416,6 +435,7 @@ export default function PartnerWorkspace({ roleTitle, roleBadgeClass, roleColor 
   const handleClearAll = () => {
     setLeadSearch('');
     setSelectedStatuses(ALL_STATUS_IDS);
+    setDemoFilter('all');
     setSortBy('created_desc');
     setColumnSort(null);
   };
@@ -559,12 +579,14 @@ export default function PartnerWorkspace({ roleTitle, roleBadgeClass, roleColor 
         console.error('Failed to link converted place:', err);
       }
       setPlaceToConvert(null);
+      setDbRefreshKey((k) => k + 1);
     }
 
     fetchEnquiries();
     if (roleBadgeClass === 'pre_sales') fetchPromoterEnquiries();
     fetchMyLeads();
     setEnquiryToConvert(null);
+    setDashboardRefreshKey((k) => k + 1);
   };
 
   const handlePrevImage = (assetId: string, total: number) => {
@@ -635,35 +657,11 @@ export default function PartnerWorkspace({ roleTitle, roleBadgeClass, roleColor 
 
   const navItems: NavItem[] = [
     {
-      id: 'assets',
-      label: 'Marketing Assets',
-      icon: '📁',
-      badge: assets.length > 0 ? assets.length : undefined,
-      isActive: activeTab === 'assets',
-      onClick: () => setActiveTab('assets'),
-    },
-    {
-      id: 'enquiries',
-      label: 'Inbound Enquiries',
-      icon: '📥',
-      badge: enquiries.length > 0 ? enquiries.length : undefined,
-      isActive: activeTab === 'enquiries',
-      onClick: () => setActiveTab('enquiries'),
-    },
-    {
-      id: 'leads',
-      label: 'My Generated Leads',
-      icon: '🎯',
-      badge: myLeads.length > 0 ? myLeads.length : undefined,
-      isActive: activeTab === 'leads',
-      onClick: () => setActiveTab('leads'),
-    },
-    {
-      id: 'business',
-      label: 'Business & Rewards',
-      icon: '💼',
-      isActive: activeTab === 'business',
-      onClick: () => setActiveTab('business'),
+      id: 'dashboard',
+      label: 'Dashboard',
+      icon: '🏠',
+      isActive: activeTab === 'dashboard',
+      onClick: () => setActiveTab('dashboard'),
     },
     ...(user?.has_database_access
       ? [
@@ -676,14 +674,46 @@ export default function PartnerWorkspace({ roleTitle, roleBadgeClass, roleColor 
           },
         ]
       : []),
+    {
+      id: 'leads',
+      label: 'My Generated Leads',
+      icon: '🎯',
+      badge: myLeads.length > 0 ? myLeads.length : undefined,
+      isActive: activeTab === 'leads',
+      onClick: () => setActiveTab('leads'),
+    },
+    {
+      id: 'enquiries',
+      label: 'Inbound Enquiries',
+      icon: '📥',
+      badge: enquiries.length > 0 ? enquiries.length : undefined,
+      isActive: activeTab === 'enquiries',
+      onClick: () => setActiveTab('enquiries'),
+    },
+    {
+      id: 'assets',
+      label: 'Marketing Assets',
+      icon: '📁',
+      badge: assets.length > 0 ? assets.length : undefined,
+      isActive: activeTab === 'assets',
+      onClick: () => setActiveTab('assets'),
+    },
+    {
+      id: 'business',
+      label: 'Business & Rewards',
+      icon: '💼',
+      isActive: activeTab === 'business',
+      onClick: () => setActiveTab('business'),
+    },
   ];
 
   const activeTabTitles: Record<string, string> = {
-    assets: 'Marketing Assets Hub',
-    enquiries: 'Inbound Enquiries',
-    leads: 'My Generated Leads',
-    business: 'Business & Reward Splits',
+    dashboard: 'Dashboard Overview',
     database: 'Places Database & Outreach Pipeline',
+    leads: 'My Generated Leads',
+    enquiries: 'Inbound Enquiries',
+    assets: 'Marketing Assets Hub',
+    business: 'Business & Reward Splits',
   };
 
   return (
@@ -732,6 +762,19 @@ export default function PartnerWorkspace({ roleTitle, roleBadgeClass, roleColor 
             <span>✓</span>
             <span>{toastMsg}</span>
           </div>
+        )}
+
+        {/* DASHBOARD OVERVIEW TAB */}
+        {activeTab === 'dashboard' && (
+          <ActorDashboardPanel
+            mode="partner"
+            user={user}
+            publicLink={publicLink}
+            refreshTrigger={dashboardRefreshKey}
+            onCopyLink={() => copyToClipboard(publicLink, 'Referral Link')}
+            onNavigateTab={(tabId) => setActiveTab(tabId as PartnerTabType)}
+            onOpenLead={(leadId) => setSelectedLeadId(leadId)}
+          />
         )}
 
         {/* UNIQUE SHAREABLE REFERRAL LINK BANNER (Shown on Enquiries and Assets tabs) */}
@@ -944,8 +987,6 @@ export default function PartnerWorkspace({ roleTitle, roleBadgeClass, roleColor 
                   <option value="pending">⏳ Pending Conversion</option>
                   <option value="active">🎯 Active Lead Pipeline</option>
                   <option value="assigned">📋 Assigned</option>
-                  <option value="demo_scheduled">📅 Demo Scheduled</option>
-                  <option value="demo_completed">🎥 Demo Completed</option>
                   <option value="in_discussion">💬 In Discussion</option>
                   <option value="following_up">🔄 Following Up</option>
                   <option value="proposal_sent">📄 Proposal Sent</option>
@@ -1193,8 +1234,16 @@ export default function PartnerWorkspace({ roleTitle, roleBadgeClass, roleColor 
                                   <span>{(enq.lead_status.toLowerCase() === 'won') ? 'Won' : enq.lead_status.replace(/_/g, ' ')}</span>
                                 </span>
                                 {enq.lead_code && (
-                                  <div style={{ fontSize: '0.74rem', color: 'var(--text-muted)', marginTop: '3px' }}>
-                                    {enq.lead_code}
+                                  <div style={{ fontSize: '0.74rem', color: 'var(--text-muted)', marginTop: '3px', display: 'flex', alignItems: 'center', gap: '6px', flexWrap: 'wrap' }}>
+                                    <span>{enq.lead_code}</span>
+                                    {enq.lead_demo_status && (() => {
+                                      const dm = getDemoStatusMeta(resolveEffectiveDemoStatus(enq.lead_demo_status, enq.lead_status, Boolean(enq.lead_demo_date)));
+                                      return (
+                                        <span style={{ color: dm.color, fontWeight: 600 }}>
+                                          • {dm.icon} {dm.shortLabel}
+                                        </span>
+                                      );
+                                    })()}
                                   </div>
                                 )}
                               </div>
@@ -1482,8 +1531,16 @@ export default function PartnerWorkspace({ roleTitle, roleBadgeClass, roleColor 
                                   <span>{(enq.lead_status.toLowerCase() === 'won') ? 'Won' : enq.lead_status.replace(/_/g, ' ')}</span>
                                 </span>
                                 {enq.lead_code && (
-                                  <div style={{ fontSize: '0.74rem', color: 'var(--text-muted)', marginTop: '3px' }}>
-                                    {enq.lead_code}
+                                  <div style={{ fontSize: '0.74rem', color: 'var(--text-muted)', marginTop: '3px', display: 'flex', alignItems: 'center', gap: '6px', flexWrap: 'wrap' }}>
+                                    <span>{enq.lead_code}</span>
+                                    {enq.lead_demo_status && (() => {
+                                      const dm = getDemoStatusMeta(resolveEffectiveDemoStatus(enq.lead_demo_status, enq.lead_status, Boolean(enq.lead_demo_date)));
+                                      return (
+                                        <span style={{ color: dm.color, fontWeight: 600 }}>
+                                          • {dm.icon} {dm.shortLabel}
+                                        </span>
+                                      );
+                                    })()}
                                   </div>
                                 )}
                               </div>
@@ -1531,6 +1588,8 @@ export default function PartnerWorkspace({ roleTitle, roleBadgeClass, roleColor 
             onSearchChange={setLeadSearch}
             selectedStatuses={selectedStatuses}
             onStatusesChange={setSelectedStatuses}
+            demoFilter={demoFilter}
+            onDemoFilterChange={setDemoFilter}
             sortBy={sortBy}
             onSortChange={setSortBy}
             onClearAll={handleClearAll}
@@ -1592,9 +1651,9 @@ export default function PartnerWorkspace({ roleTitle, roleBadgeClass, roleColor 
                         cursor: 'pointer',
                         userSelect: 'none',
                       }}
-                      title="Click to sort by Preferred Connect Slot"
+                      title="Click to sort by Demo Slot"
                     >
-                      Preferred Connect Slot {columnSort?.column === 'slot' ? (columnSort.direction === 'asc' ? '▲' : '▼') : '↕'}
+                      Demo Slot & Status {columnSort?.column === 'slot' ? (columnSort.direction === 'asc' ? '▲' : '▼') : '↕'}
                     </th>
                     <th
                       onClick={() => handleToggleColumnSort('status')}
@@ -1653,19 +1712,7 @@ export default function PartnerWorkspace({ roleTitle, roleBadgeClass, roleColor 
                         </td>
 
                         <td style={{ padding: '16px 20px' }}>
-                          {lead.preferred_slot_date || lead.preferred_slot_time || lead.preferred_slot_mode ? (
-                            <div>
-                              <div style={{ fontWeight: 600, color: 'var(--text-primary)', fontSize: '0.84rem' }}>
-                                {[formatSlotDate(lead.preferred_slot_date), formatSlotTime(lead.preferred_slot_time)].filter(Boolean).join(' • ') || 'Flexible Timing'}
-                              </div>
-                              <div style={{ fontSize: '0.78rem', color: 'var(--text-secondary)', marginTop: '2px', display: 'flex', alignItems: 'center', gap: '5px' }}>
-                                <span>{getSlotModeIcon(lead.preferred_slot_mode)}</span>
-                                <span>{lead.preferred_slot_mode || 'Phone/WhatsApp Call'}</span>
-                              </div>
-                            </div>
-                          ) : (
-                            <span style={{ color: 'var(--text-muted)', fontSize: '0.82rem' }}>— Not specified</span>
-                          )}
+                          <DemoSlotCell lead={lead} />
                         </td>
 
                         <td style={{ padding: '16px 20px' }}>
@@ -2149,7 +2196,10 @@ export default function PartnerWorkspace({ roleTitle, roleBadgeClass, roleColor 
       <LeadDetailModal
         leadId={selectedLeadId}
         onClose={() => setSelectedLeadId(null)}
-        onLeadUpdated={fetchMyLeads}
+        onLeadUpdated={() => {
+          fetchMyLeads();
+          setDashboardRefreshKey((k) => k + 1);
+        }}
         currentUser={user}
       />
 
@@ -2633,6 +2683,7 @@ export default function PartnerWorkspace({ roleTitle, roleBadgeClass, roleColor 
           user?.has_database_access ? (
             <ActorDatabaseWorkspace
               user={user}
+              refreshTrigger={dbRefreshKey}
               onConvertToLead={(place) => {
                 setPlaceToConvert(place);
                 setEnquiryToConvert(null);

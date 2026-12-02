@@ -23,7 +23,12 @@ export async function GET(
         u.role as assigned_user_role,
         ab.name as assigned_by_name,
         l.lead_code as converted_lead_code,
-        l.status as converted_lead_status
+        l.status as converted_lead_status,
+        l.demo_status as converted_demo_status,
+        l.preferred_slot_date as converted_demo_date,
+        l.preferred_slot_time as converted_demo_time,
+        l.preferred_slot_mode as converted_demo_mode,
+        l.demo_meet_url as converted_demo_meet_url
       FROM db_businesses b
       LEFT JOIN users u ON b.assigned_to_user_id = u.id
       LEFT JOIN users ab ON b.assigned_by = ab.id
