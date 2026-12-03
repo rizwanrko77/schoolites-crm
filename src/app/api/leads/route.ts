@@ -2,6 +2,12 @@ import { NextRequest, NextResponse } from 'next/server';
 import { getSessionUser } from '@/lib/auth';
 import { sql } from '@/lib/db';
 import { VALID_DEMO_MODES, resolveEffectiveDemoStatus } from '@/lib/leadStatuses';
+import {
+  combinePhoneWithDialCode,
+  sanitizeStoredPhone,
+  splitPhoneByCountry,
+  validatePhoneNumber,
+} from '@/lib/countries';
 import { compareDemoSlots, isDemoOverdue, isDemoTodayIST, isDemoUpcomingIST, sanitizeHttpUrl, toSlotDateKey } from '@/lib/slotFormat';
 
 export async function GET(req: NextRequest) {
@@ -324,9 +330,49 @@ export async function POST(req: NextRequest) {
       return NextResponse.json({ error: 'SPOC Mobile/WhatsApp is required.' }, { status: 400 });
     }
 
-    const cleanSpocPhone = String(spoc_phone).replace(/[^0-9]/g, '');
-    if (cleanSpocPhone.length < 7) {
-      return NextResponse.json({ error: 'SPOC Phone must be at least 7 numeric digits.' }, { status: 400 });
+    let resolvedPromoterId: string | null = body.promoter_id || null;
+    let lockedEnquirySpocPhone: string | null = null;
+    if (source_enquiry_id) {
+      const enqRes = await sql`
+        SELECT promoter_id, phone, country
+        FROM enquiries
+        WHERE id = ${source_enquiry_id}
+        LIMIT 1
+      `;
+      if (enqRes.length > 0) {
+        if (!resolvedPromoterId && enqRes[0].promoter_id) {
+          resolvedPromoterId = enqRes[0].promoter_id;
+        }
+        if (enqRes[0].phone && String(enqRes[0].phone).replace(/\D/g, '').length >= 7) {
+          const splitEnq = splitPhoneByCountry(enqRes[0].phone, enqRes[0].country || country);
+          lockedEnquirySpocPhone = splitEnq.localNumber
+            ? combinePhoneWithDialCode(splitEnq.dialCode, splitEnq.localNumber)
+            : sanitizeStoredPhone(enqRes[0].phone);
+        }
+      }
+    }
+
+    const storedSpocPhone = lockedEnquirySpocPhone || sanitizeStoredPhone(spoc_phone);
+    const cleanSpocPhone = storedSpocPhone.replace(/[^0-9]/g, '');
+    const spocPhoneErr = validatePhoneNumber(storedSpocPhone, country, 'SPOC Phone');
+    if (spocPhoneErr) {
+      return NextResponse.json({ error: spocPhoneErr }, { status: 400 });
+    }
+    if (!dm_same_as_spoc && dm_phone) {
+      const dmPhoneErr = validatePhoneNumber(sanitizeStoredPhone(dm_phone), country, 'DM Phone');
+      if (dmPhoneErr) {
+        return NextResponse.json({ error: dmPhoneErr }, { status: 400 });
+      }
+    }
+    if (additional_contact_phone) {
+      const addPhoneErr = validatePhoneNumber(
+        sanitizeStoredPhone(additional_contact_phone),
+        country,
+        'Additional Contact Phone'
+      );
+      if (addPhoneErr) {
+        return NextResponse.json({ error: addPhoneErr }, { status: 400 });
+      }
     }
 
     // Dynamic requirement check against form_field_configs
@@ -353,8 +399,11 @@ export async function POST(req: NextRequest) {
     // Resolve Decision Maker details if same_as_spoc is true
     const finalDmName = dm_same_as_spoc ? spoc_name : (dm_name || spoc_name);
     const finalDmRole = dm_same_as_spoc ? spoc_role : (dm_role || spoc_role);
-    const finalDmPhone = dm_same_as_spoc ? cleanSpocPhone : String(dm_phone || cleanSpocPhone).replace(/[^0-9]/g, '');
+    const finalDmPhone = dm_same_as_spoc
+      ? storedSpocPhone
+      : sanitizeStoredPhone(dm_phone) || storedSpocPhone;
     const finalDmEmail = dm_same_as_spoc ? spoc_email : (dm_email || null);
+    const finalAdditionalPhone = additional_contact_phone ? sanitizeStoredPhone(additional_contact_phone) || null : null;
 
     // Normalize enum fields to match database check constraints
     const rawErp = current_erp ? String(current_erp).toLowerCase().trim() : 'unsure';
@@ -375,8 +424,17 @@ export async function POST(req: NextRequest) {
       );
     }
 
-    if (preferred_slot_time && String(preferred_slot_time).trim() && (!preferred_slot_date || !String(preferred_slot_date).trim())) {
-      return NextResponse.json({ error: 'Please select a Demo Slot Date when specifying a Demo Time.' }, { status: 400 });
+    if (!preferred_slot_date || !String(preferred_slot_date).trim()) {
+      return NextResponse.json({ error: 'Demo Slot Date is required.' }, { status: 400 });
+    }
+    if (!preferred_slot_time || !String(preferred_slot_time).trim()) {
+      return NextResponse.json({ error: 'Demo Slot Time is required.' }, { status: 400 });
+    }
+    if (!finalSlotMode) {
+      return NextResponse.json({ error: 'Demo Mode is required.' }, { status: 400 });
+    }
+    if (finalSlotMode === 'Virtual Meet' && !finalMeetUrl) {
+      return NextResponse.json({ error: 'Demo Meeting URL is required for Virtual Meet demos.' }, { status: 400 });
     }
 
     const hasDemoSlot = Boolean(preferred_slot_date && String(preferred_slot_date).trim());
@@ -425,15 +483,6 @@ export async function POST(req: NextRequest) {
       initialStatus = 'assigned';
     }
 
-    // Inherit promoter_id from source enquiry if present
-    let resolvedPromoterId: string | null = body.promoter_id || null;
-    if (source_enquiry_id && !resolvedPromoterId) {
-      const enqRes = await sql`SELECT promoter_id FROM enquiries WHERE id = ${source_enquiry_id} LIMIT 1`;
-      if (enqRes.length > 0 && enqRes[0].promoter_id) {
-        resolvedPromoterId = enqRes[0].promoter_id;
-      }
-    }
-
     // 4. Insert Lead
     const insertRes = await sql`
       INSERT INTO leads (
@@ -451,9 +500,9 @@ export async function POST(req: NextRequest) {
         ${leadCode}, ${user.id}, ${resolvedPromoterId}, ${initialManagerId}, ${source_enquiry_id || null},
         ${institute_type || 'School'}, ${institute_name.trim()}, ${country || 'India'}, ${city || 'Unknown'}, ${student_strength || 'Unsure'},
         ${finalCurrentErp}, ${current_erp_name || null},
-        ${spoc_name.trim()}, ${spoc_role ? spoc_role.trim() : 'SPOC'}, ${cleanSpocPhone}, ${normalizedSpocEmail},
+        ${spoc_name.trim()}, ${spoc_role ? spoc_role.trim() : 'SPOC'}, ${storedSpocPhone}, ${normalizedSpocEmail},
         ${Boolean(dm_same_as_spoc)}, ${finalDmName.trim()}, ${finalDmRole ? finalDmRole.trim() : 'Decision Maker'}, ${finalDmPhone}, ${finalDmEmail},
-        ${additional_contact_name || null}, ${additional_contact_role || null}, ${additional_contact_phone || null}, ${additional_contact_email || null},
+        ${additional_contact_name || null}, ${additional_contact_role || null}, ${finalAdditionalPhone}, ${additional_contact_email || null},
         ${decision_flow || null}, ${preferred_slot_date || null}, ${preferred_slot_time || null}, ${finalSlotMode},
         ${finalMeetUrl}, ${initialDemoStatus}, ${demoUpdatedAt}, ${demoUpdatedBy},
         ${expected_start_date || null}, ${additional_details || null},

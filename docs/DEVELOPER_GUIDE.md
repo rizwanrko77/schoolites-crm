@@ -58,15 +58,16 @@ schoolites/
 │   │   ├── DemoSlotCell.tsx            # Reusable Demo Slot, status pill, Meet link & Overdue badge
 │   │   ├── LeadDetailModal.tsx         # Deep inspection drawer, Demo actions, notes & contracts
 │   │   ├── LeadTableControls.tsx       # Table search, multi-status filter, demo filter & sort
-│   │   └── PartnerWorkspace.tsx        # Reusable workspace for Pre-Sales & Referral
+│   │   ├── PartnerWorkspace.tsx        # Reusable workspace for Pre-Sales & Referral
+│   │   └── PhoneInputWithCountryCode.tsx # Paired +DialCode & local phone input with paste/country sync
 │   ├── lib/                            # Shared utilities, database queries & business logic
 │   │   ├── auth.ts                     # Session cookie & OTP verification guards
-│   │   ├── countries.ts                # ISO 3166-1 alpha-2 country dictionary (248 regions)
+│   │   ├── countries.ts                # ISO 3166-1 country list, E.164 dial codes & phone split/combine helpers
 │   │   ├── db.ts                       # Neon PostgreSQL pooled client
 │   │   ├── leadStatuses.ts             # 9-stage pipeline & 6-state Demo Status taxonomy
 │   │   ├── payouts.ts                  # 3-tier commission calculations & UTR ledger sync
 │   │   ├── placeStatuses.ts            # Canonical Places DB outreach statuses & prompt rules
-│   │   ├── slotFormat.ts               # IST slot formatting, overdue/upcoming checks & URL sanitizer
+│   │   ├── slotFormat.ts               # IST slot formatting, demo share templates, phone normalization & URL sanitizer
 │   │   └── storage.ts                  # S3 storage bucket client & cleanup routines
 │   ├── hooks/
 │   │   └── usePipelineAutoSync.ts      # Zero-compute browser auto-sync hook
@@ -361,5 +362,15 @@ Configured via `form_field_configs` (lead form) and `CreateLeadModal.tsx` (no de
    * Phase 2 (`--finalize`, run only after production deployment): Migrates any remaining legacy `demo_scheduled` / `demo_completed` rows in `leads.status` and tightens `leads_status_check` to the 9 canonical pipeline stages.
 6. **Actor Dashboard (`GET /api/actor/dashboard`, `ActorDashboardPanel.tsx`)**:
    * Default landing tab (`dashboard`, top of sidebar) for Pre-Sales, Referral Partners (followed by Places Database, My Generated Leads, Inbound Enquiries, Marketing Assets, Business & Rewards), and Business Relations (lightweight Today's Demos + Pool/Assigned jump cards). Aggregates session-scoped KPIs, Today (IST) / Upcoming / Overdue demos clickable into `LeadDetailModal`, and scheduled Places callbacks.
+7. **Demo Slot Enforcement, Share Demo Modal & Country-Code Phone Input**:
+   * **Mandatory Demo Fields**: Demo Slot Date, Time, Mode, and Meeting URL (when Mode is `Virtual Meet`) are enforced on both client and server across lead creation (`POST /api/leads`), reschedule, and Follow-up Demo scheduling (`POST /api/leads/[id]/demo`), with prior `demo_meet_url` pre-filled and editable on follow-ups.
+   * **Demo Share Utility (`LeadDetailModal.tsx`, `slotFormat.ts`)**: Authorized actors (`canManageDemoSlot`) on active scheduled demos (`scheduled`, `rescheduled`, `followup_scheduled`) can open **📤 Share** to copy or send tailored prospect-safe messages (per mode + `[ Invite | Reminder ]` toggle) via Clipboard, Gmail Web Compose (desktop) / `mailto:` (mobile, SPOC in `To`, other lead emails in `Cc`), or normalized WhatsApp deep links (`wa.me/<digits>` across all deduplicated lead phones + manual contact fallback).
+   * **Country-Code Phone Inputs (`countries.ts`, `PhoneInputWithCountryCode.tsx`)**: Paired `[ +DialCode ]` + `[ Local Number ]` controls on `CreateLeadModal` and `/e/[code]` (strictly on `phone`, preserving plain `number` custom fields), storing canonical `+...` values via `sanitizeStoredPhone` and safely splitting Places/Enquiry/pasted formats via `splitPhoneByCountry` without double-prefixing or truncating international numbers.
+   * **Conversion Safeguards & Cross-Tab Lead Link**: When converting from Places DB or Inbound Enquiries (`CreateLeadModal`), `dm_same_as_spoc` defaults to `false` and the source SPOC phone is locked (`readOnly` in UI and preserved server-side for `source_enquiry_id`) so original prospect phone data cannot drift from CRM leads; alternate numbers go into Decision Maker, Additional Contact, or Details/Remarks. Converted Places cards and the Inspect Modal include a clickable `View ↗` / `View in Leads List ↗` button (`onOpenLead`) that switches to `My Generated Leads` and opens `LeadDetailModal`.
+   * **Modal Performance & Race-Condition Hardening (`GET /api/leads/[id]`, `LeadDetailModal.tsx`, `CreateLeadModal.tsx`, `/admin/database`)**: `GET /api/leads/[id]` executes `notes`, `audit_logs`, `lead_contracts`, and `contract_invoices` concurrently in `Promise.all` after auth and role-check; `LeadDetailModal` clears stale previous lead state, aborts in-flight requests on lead switch via `AbortController`, caches active BR managers (60s TTL), supports read-only `initialLeadPreview` headers while gating mutations until `isDetailsReady`, `CreateLeadModal` uses a stale-while-revalidate module cache for `/api/leads/config`, and the Admin Database Inspect drawer seeds place metadata from the loaded table row while audit history fetches cleanly with `AbortController`.
+   * **Instant Tab Switching & Cache Invalidation (`AdminDatabasePage`, `ActorDatabaseWorkspace`, `PartnerWorkspace`, `/business`, `/admin/leads`)**:
+     * Subtabs and views keep per-filter in-memory caches (`Map` bounded at 15–20 keys), abort stale requests via `AbortController`, remove artificial search debounce when switching tabs/filters, and display cached records at `0ms` while quietly syncing (`⟳ Syncing...`) in the background (with full cache invalidation on mutations).
+     * `PartnerWorkspace` and `/business` keep visited `ActorDashboardPanel` / `ActorDatabaseWorkspace` views mounted with `display: none` when inactive so sidebar navigation preserves filter/scroll state without reloading screens.
+     * `ActorDatabaseWorkspace` derives `new` / `assigned` views instantaneously in-memory when the complete dataset is already loaded (`!pagination.hasMore`), and `/admin/leads` skips redundant `/api/leads` requests on client-only tab switches (`all` / `duplicates` / `won`).
 
 

@@ -1,7 +1,11 @@
 'use client';
 
-import React, { useState, useEffect, useMemo } from 'react';
+import React, { useState, useEffect, useMemo, useRef } from 'react';
 import {
+  buildDemoEmailComposeUrl,
+  buildDemoShareContent,
+  collectLeadShareContacts,
+  DemoShareIntent,
   formatSlotDate,
   formatSlotTime,
   formatDateTimeIST,
@@ -39,12 +43,29 @@ interface AuditLog {
   created_at: string;
 }
 
+export interface LeadPreviewSummary {
+  id?: string;
+  lead_code?: string | null;
+  institute_name?: string | null;
+  institute_type?: string | null;
+  city?: string | null;
+  status?: string | null;
+  demo_status?: string | null;
+  preferred_slot_date?: string | null;
+  preferred_slot_time?: string | null;
+  preferred_slot_mode?: string | null;
+}
+
+let cachedActiveManagers: { list: any[]; ts: number } | null = null;
+const MANAGERS_CACHE_TTL_MS = 60_000;
+
 interface LeadDetailModalProps {
   leadId: string | null;
   onClose: () => void;
   onLeadUpdated: () => void;
   currentUser: any;
   availableManagers?: any[];
+  initialLeadPreview?: LeadPreviewSummary | null;
 }
 
 export default function LeadDetailModal({
@@ -53,11 +74,13 @@ export default function LeadDetailModal({
   onLeadUpdated,
   currentUser,
   availableManagers = [],
+  initialLeadPreview = null,
 }: LeadDetailModalProps) {
   const [lead, setLead] = useState<any>(null);
   const [notes, setNotes] = useState<Note[]>([]);
   const [auditLogs, setAuditLogs] = useState<AuditLog[]>([]);
   const [loading, setLoading] = useState(true);
+  const fetchAbortRef = useRef<AbortController | null>(null);
   const [activeTab, setActiveTab] = useState<'details' | 'personal_notes' | 'global_remarks' | 'history' | 'contract'>('details');
 
   // Contract & Invoices state
@@ -132,6 +155,11 @@ export default function LeadDetailModal({
   });
   const [demoActionError, setDemoActionError] = useState('');
   const [isSubmittingDemoAction, setIsSubmittingDemoAction] = useState(false);
+
+  // Share Demo Details modal state
+  const [showShareModal, setShowShareModal] = useState(false);
+  const [shareIntent, setShareIntent] = useState<DemoShareIntent>('invite');
+  const [shareCopied, setShareCopied] = useState(false);
 
   // Reassignment managers list
   const [managersList, setManagersList] = useState<any[]>(availableManagers);
@@ -218,37 +246,106 @@ export default function LeadDetailModal({
   useEffect(() => {
     if (!leadId) return;
     if (availableManagers && availableManagers.length > 0) {
-      setManagersList(availableManagers.filter((m: any) => m.is_active !== false));
-    } else if (currentUser?.role === 'admin' || currentUser?.role === 'business_relations') {
-      fetch('/api/leads/managers')
-        .then((res) => (res.ok ? res.json() : { managers: [] }))
-        .then((data) => setManagersList(data.managers || []))
-        .catch((err) => console.error(err));
+      const filtered = availableManagers.filter((m: any) => m.is_active !== false);
+      cachedActiveManagers = { list: filtered, ts: Date.now() };
+      setManagersList(filtered);
+      return;
     }
-  }, [leadId, availableManagers, currentUser, showReassignModal, pendingStatusChange]);
+    if (currentUser?.role === 'admin' || currentUser?.role === 'business_relations') {
+      if (cachedActiveManagers && Date.now() - cachedActiveManagers.ts < MANAGERS_CACHE_TTL_MS) {
+        setManagersList(cachedActiveManagers.list);
+        return;
+      }
+      const ctrl = new AbortController();
+      fetch('/api/leads/managers', { signal: ctrl.signal })
+        .then((res) => (res.ok ? res.json() : { managers: [] }))
+        .then((data) => {
+          const list = data.managers || [];
+          cachedActiveManagers = { list, ts: Date.now() };
+          setManagersList(list);
+        })
+        .catch((err) => {
+          if (err?.name !== 'AbortError') console.error(err);
+        });
+      return () => ctrl.abort();
+    }
+  }, [leadId, availableManagers, currentUser?.role]);
 
   const fetchLeadDetails = async () => {
     if (!leadId) return;
+    fetchAbortRef.current?.abort();
+    const controller = new AbortController();
+    fetchAbortRef.current = controller;
+
     try {
       setLoading(true);
-      const res = await fetch(`/api/leads/${leadId}`);
+      const res = await fetch(`/api/leads/${leadId}`, { signal: controller.signal });
       if (!res.ok) throw new Error('Failed to load lead details');
       const data = await res.json();
+      if (controller.signal.aborted) return;
       setLead(data.lead);
       setNotes(data.notes || []);
       setAuditLogs(data.audit_logs || []);
       setContract(data.contract || null);
       setInvoices(data.invoices || []);
-    } catch (err) {
+    } catch (err: any) {
+      if (err?.name === 'AbortError') return;
       console.error(err);
     } finally {
-      setLoading(false);
+      if (fetchAbortRef.current === controller && !controller.signal.aborted) {
+        setLoading(false);
+      }
     }
   };
 
   useEffect(() => {
+    fetchAbortRef.current?.abort();
+    setShowShareModal(false);
+    setShareIntent('invite');
+    setShareCopied(false);
+    setDemoActionModal(null);
+    setShowReassignModal(false);
+    setPendingStatusChange(null);
+    setIsEditing(false);
+    setConfirmDuplicateAction(null);
+    setActiveTab('details');
+
+    if (!leadId) {
+      setLead(null);
+      setNotes([]);
+      setAuditLogs([]);
+      setContract(null);
+      setInvoices([]);
+      setLoading(false);
+      return;
+    }
+
+    const matchingPreview =
+      initialLeadPreview && (!initialLeadPreview.id || initialLeadPreview.id === leadId)
+        ? initialLeadPreview
+        : null;
+    setLead(matchingPreview);
+    setNotes([]);
+    setAuditLogs([]);
+    setContract(null);
+    setInvoices([]);
     fetchLeadDetails();
+
+    return () => {
+      fetchAbortRef.current?.abort();
+    };
   }, [leadId]);
+
+  useEffect(() => {
+    if (!showShareModal) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        setShowShareModal(false);
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [showShareModal]);
 
   const handleStatusChange = async (newStatus: string, managerId?: string | null) => {
     setIsUpdatingStatus(true);
@@ -532,9 +629,19 @@ export default function LeadDetailModal({
     setDemoActionError('');
 
     if (demoActionModal === 'reschedule') {
-      if (!demoActionForm.date || !demoActionForm.time) {
-        setDemoActionError('New Demo Date and Time are required.');
+      if (!demoActionForm.date || !demoActionForm.time || !demoActionForm.mode) {
+        setDemoActionError('Demo Date, Time, and Mode are required.');
         return;
+      }
+      if (demoActionForm.mode === 'Virtual Meet') {
+        if (!demoActionForm.meet_url.trim()) {
+          setDemoActionError('Demo Meeting URL is required for Virtual Meet demos.');
+          return;
+        }
+        if (!sanitizeHttpUrl(demoActionForm.meet_url)) {
+          setDemoActionError('Demo Meeting URL must be a valid link starting with http:// or https://.');
+          return;
+        }
       }
       if (!demoActionForm.reason.trim()) {
         setDemoActionError('Please enter a reason for rescheduling.');
@@ -574,20 +681,28 @@ export default function LeadDetailModal({
     }
   };
 
+  const isDetailsReady = !loading && Boolean(lead);
   const isDealClosed = lead?.status === 'won' || lead?.status === 'lost';
   const isOwner = currentUser?.id === lead?.owner_id;
   const isManager = currentUser?.id === lead?.manager_id;
   const canEditLead =
+    isDetailsReady &&
     (isAdmin || isOwner || isManager) &&
     (!isDealClosed || isAdmin);
   const canManageDemoSlot =
+    isDetailsReady &&
     (isAdmin || isOwner || isManager) &&
     (!isDealClosed || isAdmin);
   const canCompleteDemo =
+    isDetailsReady &&
     (isAdmin || isManager) &&
     (!isDealClosed || isAdmin);
-  const canUsePersonalNotes = isAdmin || isOwner || isManager;
-  const canGrabLeadInModal = currentUser?.role === 'business_relations' && !lead?.manager_id;
+  const canUsePersonalNotes = isDetailsReady && (isAdmin || isOwner || isManager);
+  const canGrabLeadInModal =
+    isDetailsReady &&
+    currentUser?.role === 'business_relations' &&
+    !lead?.manager_id &&
+    !isDealClosed;
 
   useEffect(() => {
     if (!loading && activeTab === 'personal_notes' && !canUsePersonalNotes) {
@@ -634,8 +749,13 @@ export default function LeadDetailModal({
           <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '12px', flexWrap: 'wrap' }}>
             <div style={{ display: 'flex', alignItems: 'center', gap: '10px', flexWrap: 'wrap' }}>
               <span className="user-code-pill" style={{ color: '#818cf8', fontSize: '0.9rem' }}>
-                {lead?.lead_code}
+                {lead?.lead_code || 'Loading...'}
               </span>
+              {loading && lead && (
+                <span style={{ fontSize: '0.74rem', color: '#94a3b8', fontWeight: 600 }}>
+                  Syncing latest...
+                </span>
+              )}
 
               {lead?.is_duplicate && !lead?.duplicate_flag_cleared && (
                 <span
@@ -679,10 +799,12 @@ export default function LeadDetailModal({
               {(() => {
                 const isClosed = lead?.status === 'won' || lead?.status === 'lost';
                 const canChangeStatus =
-                  currentUser?.role === 'admin' ||
-                  (currentUser?.role === 'business_relations' && lead?.manager_id === currentUser?.id);
+                  isDetailsReady &&
+                  (currentUser?.role === 'admin' ||
+                    (currentUser?.role === 'business_relations' && lead?.manager_id === currentUser?.id));
 
                 if (!canChangeStatus || (isClosed && currentUser?.role !== 'admin')) {
+                  if (!lead?.status) return null;
                   return (
                     <span
                       title={isClosed && currentUser?.role !== 'admin' ? "Finalized deal (Admin only)" : "Stage status (Lead Manager / Admin only)"}
@@ -1127,7 +1249,7 @@ export default function LeadDetailModal({
                       <div style={{ display: 'flex', flexDirection: 'column', gap: '6px' }}>
                         <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
                           <span style={{ fontSize: '0.78rem', color: '#67e8f9', fontWeight: 700, textTransform: 'uppercase' }}>
-                            📅 Demo Slot & Status
+                            📅 Demo
                           </span>
                           <span
                             style={{
@@ -1201,6 +1323,33 @@ export default function LeadDetailModal({
                             >
                               🎥 Join Meet ↗
                             </a>
+                          )}
+
+                          {canManageDemoSlot && isActiveScheduledDemoStatus(effectiveDemoStatus) && Boolean(lead?.preferred_slot_date) && (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setShareIntent('invite');
+                                setShareCopied(false);
+                                setShowShareModal(true);
+                              }}
+                              title="Share Demo Details (Copy, Email, WhatsApp)"
+                              style={{
+                                display: 'inline-flex',
+                                alignItems: 'center',
+                                gap: '5px',
+                                padding: '3px 10px',
+                                borderRadius: '6px',
+                                fontSize: '0.78rem',
+                                fontWeight: 700,
+                                background: 'rgba(99, 102, 241, 0.18)',
+                                color: '#c7d2fe',
+                                border: '1px solid rgba(129, 140, 248, 0.4)',
+                                cursor: 'pointer',
+                              }}
+                            >
+                              📤 Share
+                            </button>
                           )}
                         </div>
 
@@ -2353,10 +2502,11 @@ export default function LeadDetailModal({
                     {demoActionForm.mode === 'Virtual Meet' && (
                       <div>
                         <label style={{ display: 'block', fontSize: '0.78rem', fontWeight: 600, color: 'var(--text-muted)', marginBottom: '4px' }}>
-                          Demo Meeting URL
+                          Demo Meeting URL <span style={{ color: '#ef4444' }}>*</span>
                         </label>
                         <input
                           type="url"
+                          required
                           placeholder="https://meet.google.com/..."
                           value={demoActionForm.meet_url}
                           onChange={(e) => setDemoActionForm({ ...demoActionForm, meet_url: e.target.value })}
@@ -2429,6 +2579,325 @@ export default function LeadDetailModal({
             </div>
           </div>
         )}
+
+        {/* SHARE DEMO DETAILS MODAL */}
+        {showShareModal && lead && (() => {
+          const shareContent = buildDemoShareContent(lead, {
+            senderName: currentUser?.name,
+            intent: shareIntent,
+            effectiveDemoStatus,
+          });
+          const shareContacts = collectLeadShareContacts(lead);
+          const isMobileDevice =
+            typeof navigator !== 'undefined' &&
+            /Mobi|Android|iPhone|iPad|iPod/i.test(navigator.userAgent);
+          const emailHref = buildDemoEmailComposeUrl({
+            toEmails: shareContacts.toEmails,
+            ccEmails: shareContacts.ccEmails,
+            subject: shareContent.subject,
+            body: shareContent.plainText,
+            isMobile: isMobileDevice,
+          });
+          const waManualHref = `https://wa.me/?text=${encodeURIComponent(shareContent.whatsappText)}`;
+
+          const handleCopyDemoShare = async () => {
+            try {
+              await navigator.clipboard.writeText(shareContent.plainText);
+              setShareCopied(true);
+              setTimeout(() => setShareCopied(false), 2200);
+            } catch {
+              const textarea = document.createElement('textarea');
+              textarea.value = shareContent.plainText;
+              textarea.style.position = 'fixed';
+              textarea.style.opacity = '0';
+              document.body.appendChild(textarea);
+              textarea.select();
+              document.execCommand('copy');
+              document.body.removeChild(textarea);
+              setShareCopied(true);
+              setTimeout(() => setShareCopied(false), 2200);
+            }
+          };
+
+          return (
+            <div
+              onClick={() => setShowShareModal(false)}
+              style={{
+                position: 'fixed',
+                inset: 0,
+                background: 'rgba(0,0,0,0.72)',
+                zIndex: 1280,
+                display: 'flex',
+                alignItems: 'center',
+                justifyContent: 'center',
+                padding: '16px',
+              }}
+            >
+              <div
+                onClick={(e) => e.stopPropagation()}
+                className="glass-panel"
+                style={{
+                  width: '100%',
+                  maxWidth: '480px',
+                  maxHeight: '90vh',
+                  overflowY: 'auto',
+                  padding: '20px',
+                  border: '1px solid rgba(129, 140, 248, 0.35)',
+                  display: 'flex',
+                  flexDirection: 'column',
+                  gap: '14px',
+                }}
+              >
+                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', gap: '12px' }}>
+                  <div>
+                    <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
+                      <h3 style={{ fontSize: '1.05rem', fontWeight: 700, color: '#ffffff' }}>
+                        📤 Share {shareContent.eventLabel}
+                      </h3>
+                      <span
+                        style={{
+                          padding: '2px 8px',
+                          borderRadius: '9999px',
+                          fontSize: '0.72rem',
+                          fontWeight: 700,
+                          color: '#67e8f9',
+                          background: 'rgba(6, 182, 212, 0.14)',
+                          border: '1px solid rgba(6, 182, 212, 0.3)',
+                        }}
+                      >
+                        {getSlotModeIcon(shareContent.mode)} {shareContent.mode}
+                      </span>
+                    </div>
+                    <p style={{ fontSize: '0.78rem', color: 'var(--text-muted)', marginTop: '4px' }}>
+                      {lead.institute_name}
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => setShowShareModal(false)}
+                    aria-label="Close share dialog"
+                    style={{
+                      background: 'rgba(255,255,255,0.06)',
+                      border: '1px solid rgba(255,255,255,0.12)',
+                      color: 'var(--text-secondary)',
+                      borderRadius: '8px',
+                      width: '30px',
+                      height: '30px',
+                      cursor: 'pointer',
+                      fontSize: '0.9rem',
+                    }}
+                  >
+                    ✕
+                  </button>
+                </div>
+
+                {/* Invite vs Reminder Toggle */}
+                <div
+                  style={{
+                    display: 'grid',
+                    gridTemplateColumns: '1fr 1fr',
+                    gap: '6px',
+                    padding: '4px',
+                    background: 'rgba(15, 23, 42, 0.85)',
+                    borderRadius: 'var(--radius-sm)',
+                    border: '1px solid var(--border-subtle)',
+                  }}
+                >
+                  {([
+                    { id: 'invite', label: '📅 Invite / Update' },
+                    { id: 'reminder', label: '⏰ Quick Reminder' },
+                  ] as const).map((tab) => (
+                    <button
+                      key={tab.id}
+                      type="button"
+                      onClick={() => {
+                        setShareIntent(tab.id);
+                        setShareCopied(false);
+                      }}
+                      style={{
+                        padding: '7px 10px',
+                        borderRadius: '6px',
+                        fontSize: '0.8rem',
+                        fontWeight: 700,
+                        cursor: 'pointer',
+                        border: shareIntent === tab.id ? '1px solid rgba(129, 140, 248, 0.5)' : '1px solid transparent',
+                        background: shareIntent === tab.id ? 'rgba(99, 102, 241, 0.25)' : 'transparent',
+                        color: shareIntent === tab.id ? '#ffffff' : 'var(--text-muted)',
+                      }}
+                    >
+                      {tab.label}
+                    </button>
+                  ))}
+                </div>
+
+                {shareContent.missingMeetUrl && (
+                  <div
+                    style={{
+                      padding: '8px 12px',
+                      borderRadius: '6px',
+                      background: 'rgba(245, 158, 11, 0.12)',
+                      border: '1px solid rgba(245, 158, 11, 0.35)',
+                      color: '#fcd34d',
+                      fontSize: '0.78rem',
+                      fontWeight: 600,
+                    }}
+                  >
+                    ⚠ Virtual Meet link is not set on this slot yet. Add one via Reschedule / Follow-up before sending if needed.
+                  </div>
+                )}
+
+                {/* Message Preview */}
+                <pre
+                  style={{
+                    margin: 0,
+                    padding: '12px',
+                    borderRadius: 'var(--radius-sm)',
+                    background: 'rgba(15, 23, 42, 0.75)',
+                    border: '1px solid rgba(255,255,255,0.08)',
+                    fontSize: '0.78rem',
+                    lineHeight: 1.5,
+                    color: '#e2e8f0',
+                    whiteSpace: 'pre-wrap',
+                    wordBreak: 'break-word',
+                    fontFamily: 'inherit',
+                    maxHeight: '190px',
+                    overflowY: 'auto',
+                  }}
+                >
+                  {shareContent.plainText}
+                </pre>
+
+                {/* Primary Copy & Email Actions */}
+                <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '10px' }}>
+                  <button
+                    type="button"
+                    onClick={handleCopyDemoShare}
+                    className="btn-secondary"
+                    style={{
+                      padding: '9px 12px',
+                      fontSize: '0.84rem',
+                      fontWeight: 700,
+                      color: shareCopied ? '#34d399' : '#e2e8f0',
+                      borderColor: shareCopied ? 'rgba(52, 211, 153, 0.45)' : undefined,
+                    }}
+                  >
+                    {shareCopied ? '✓ Copied to Clipboard' : '📋 Copy Details'}
+                  </button>
+
+                  <a
+                    href={emailHref}
+                    target={isMobileDevice ? undefined : '_blank'}
+                    rel={isMobileDevice ? undefined : 'noopener noreferrer'}
+                    className="btn-primary"
+                    style={{
+                      padding: '9px 12px',
+                      fontSize: '0.84rem',
+                      fontWeight: 700,
+                      textAlign: 'center',
+                      textDecoration: 'none',
+                      display: 'inline-flex',
+                      alignItems: 'center',
+                      justifyContent: 'center',
+                      gap: '6px',
+                    }}
+                  >
+                    ✉️ Email ({isMobileDevice ? 'Mail App' : 'Gmail'})
+                  </a>
+                </div>
+
+                <div style={{ fontSize: '0.73rem', color: 'var(--text-muted)', marginTop: '-6px' }}>
+                  {shareContacts.toEmails.length > 0 ? (
+                    <>
+                      <span>To: <strong style={{ color: 'var(--text-secondary)' }}>{shareContacts.toEmails.join(', ')}</strong></span>
+                      {shareContacts.ccEmails.length > 0 && (
+                        <span> • Cc: <strong style={{ color: 'var(--text-secondary)' }}>{shareContacts.ccEmails.join(', ')}</strong></span>
+                      )}
+                    </>
+                  ) : (
+                    <span>No email stored on lead — compose opens with blank recipient.</span>
+                  )}
+                </div>
+
+                {/* WhatsApp Recipient Picker */}
+                <div style={{ borderTop: '1px solid var(--border-subtle)', paddingTop: '12px', display: 'flex', flexDirection: 'column', gap: '8px' }}>
+                  <span style={{ fontSize: '0.76rem', fontWeight: 700, color: '#4ade80', textTransform: 'uppercase' }}>
+                    💬 Share via WhatsApp
+                  </span>
+                  <div style={{ display: 'flex', flexDirection: 'column', gap: '6px' }}>
+                    {shareContacts.phones.map((ph) =>
+                      ph.whatsappDigits ? (
+                        <a
+                          key={`${ph.label}-${ph.whatsappDigits}`}
+                          href={`https://wa.me/${ph.whatsappDigits}?text=${encodeURIComponent(shareContent.whatsappText)}`}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          style={{
+                            display: 'flex',
+                            justifyContent: 'space-between',
+                            alignItems: 'center',
+                            gap: '8px',
+                            padding: '8px 12px',
+                            borderRadius: '6px',
+                            background: 'rgba(34, 197, 94, 0.12)',
+                            border: '1px solid rgba(34, 197, 94, 0.3)',
+                            color: '#dcfce7',
+                            fontSize: '0.82rem',
+                            fontWeight: 600,
+                            textDecoration: 'none',
+                          }}
+                        >
+                          <span>💬 {ph.label}: <strong>{ph.display}</strong></span>
+                          <span style={{ fontSize: '0.74rem', color: '#4ade80' }}>Open ↗</span>
+                        </a>
+                      ) : (
+                        <div
+                          key={`${ph.label}-${ph.raw}`}
+                          style={{
+                            display: 'flex',
+                            justifyContent: 'space-between',
+                            alignItems: 'center',
+                            gap: '8px',
+                            padding: '8px 12px',
+                            borderRadius: '6px',
+                            background: 'rgba(255, 255, 255, 0.03)',
+                            border: '1px solid rgba(255, 255, 255, 0.08)',
+                            color: 'var(--text-muted)',
+                            fontSize: '0.8rem',
+                          }}
+                        >
+                          <span>{ph.label}: {ph.display}</span>
+                          <span style={{ fontSize: '0.72rem', color: '#fbbf24' }}>{ph.reason || 'Unavailable'}</span>
+                        </div>
+                      )
+                    )}
+
+                    <a
+                      href={waManualHref}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      style={{
+                        display: 'flex',
+                        justifyContent: 'space-between',
+                        alignItems: 'center',
+                        padding: '8px 12px',
+                        borderRadius: '6px',
+                        background: 'rgba(255, 255, 255, 0.05)',
+                        border: '1px dashed rgba(255, 255, 255, 0.2)',
+                        color: 'var(--text-primary)',
+                        fontSize: '0.82rem',
+                        fontWeight: 600,
+                        textDecoration: 'none',
+                      }}
+                    >
+                      <span>📱 Choose contact / enter number in WhatsApp</span>
+                      <span style={{ fontSize: '0.74rem', color: '#94a3b8' }}>Open ↗</span>
+                    </a>
+                  </div>
+                </div>
+              </div>
+            </div>
+          );
+        })()}
 
         {/* SETUP / EDIT CONTRACT MODAL */}
         {showContractModal && (

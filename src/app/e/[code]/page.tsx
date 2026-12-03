@@ -2,7 +2,8 @@
 
 import React, { useState, useEffect, useRef } from 'react';
 import { useParams } from 'next/navigation';
-import { COUNTRIES } from '@/lib/countries';
+import { COUNTRIES, updatePhoneForCountryChange, validatePhoneNumber } from '@/lib/countries';
+import PhoneInputWithCountryCode from '@/components/PhoneInputWithCountryCode';
 
 const STUDENT_STRENGTH_OPTIONS = [
   'Below 500',
@@ -388,9 +389,9 @@ function EnquiryContent() {
 
     // Validate phone number if present
     if (formData.phone) {
-      const cleanPhone = String(formData.phone).replace(/[^0-9]/g, '');
-      if (cleanPhone.length < 7) {
-        setSubmitError('Please enter a valid numeric phone number (minimum 7 digits).');
+      const phoneErr = validatePhoneNumber(formData.phone, formData.country, 'Phone number');
+      if (phoneErr) {
+        setSubmitError(phoneErr);
         return;
       }
     }
@@ -991,7 +992,11 @@ function EnquiryContent() {
                                   <div
                                     key={c}
                                     onClick={() => {
-                                      handleInputChange('country', c);
+                                      setFormData((prev) => ({
+                                        ...prev,
+                                        country: c,
+                                        phone: updatePhoneForCountryChange(prev.phone, prev.country, c),
+                                      }));
                                       setIsCountryOpen(false);
                                       setCountrySearch('');
                                     }}
@@ -1062,15 +1067,22 @@ function EnquiryContent() {
                         style={{ resize: 'vertical' }}
                         required={field.is_required}
                       />
-                    ) : field.field_type === 'number' || field.field_key === 'phone' ? (
+                    ) : field.field_key === 'phone' ? (
+                      <PhoneInputWithCountryCode
+                        value={formData.phone || ''}
+                        country={formData.country}
+                        placeholder="e.g. 9876543210"
+                        onChange={(val) => handleInputChange('phone', val)}
+                        required={field.is_required}
+                      />
+                    ) : field.field_type === 'number' ? (
                       <input
                         type="tel"
                         inputMode="numeric"
                         pattern="[0-9]*"
-                        placeholder="e.g. 9876543210"
+                        placeholder="Enter number..."
                         value={formData[field.field_key] || ''}
                         onChange={(e) => {
-                          // Allow only numeric digits
                           const numericVal = e.target.value.replace(/[^0-9]/g, '');
                           handleInputChange(field.field_key, numericVal);
                         }}

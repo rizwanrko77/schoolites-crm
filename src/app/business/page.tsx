@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useState, useEffect, useMemo } from 'react';
+import React, { useState, useEffect, useMemo, useRef } from 'react';
 import { useRouter } from 'next/navigation';
 import CreateLeadModal from '@/components/CreateLeadModal';
 import LeadDetailModal from '@/components/LeadDetailModal';
@@ -87,11 +87,13 @@ export default function BusinessRelationsPage() {
 
   // Deterministic initial state for SSR/CSR hydration parity; hydrate URL tab & sessionStorage after mount
   const [activeTab, setActiveTabState] = useState<TabType>('dashboard');
+  const [visitedDashboard, setVisitedDashboard] = useState(true);
   const [prefsHydrated, setPrefsHydrated] = useState(false);
   const [dashboardRefreshKey, setDashboardRefreshKey] = useState(0);
 
   const setActiveTab = (tab: TabType) => {
     setActiveTabState(tab);
+    if (tab === 'dashboard') setVisitedDashboard(true);
     if (typeof window !== 'undefined') {
       const url = new URL(window.location.href);
       url.searchParams.set('tab', tab);
@@ -152,7 +154,14 @@ export default function BusinessRelationsPage() {
   // Modals
   const [isCreateModalOpen, setIsCreateModalOpen] = useState(false);
   const [selectedLeadId, setSelectedLeadId] = useState<string | null>(null);
+  const selectedLeadPreview = useMemo(
+    () => (selectedLeadId ? leads.find((l) => l.id === selectedLeadId) || null : null),
+    [leads, selectedLeadId]
+  );
   const [availableManagers, setAvailableManagers] = useState<any[]>([]);
+  const leadsTabCacheRef = useRef<Map<string, Lead[]>>(new Map());
+  const leadsAbortRef = useRef<AbortController | null>(null);
+  const prevSearchRef = useRef(search);
 
   // Concurrency-safe Grabbing state
   const [grabbingLeadId, setGrabbingLeadId] = useState<string | null>(null);
@@ -167,43 +176,69 @@ export default function BusinessRelationsPage() {
     } catch { }
   }, [prefsHydrated, search, selectedStatuses, sortBy]);
 
-  // 1. Fetch Leads
-  const fetchLeads = async () => {
-    try {
-      const isLeadTab = ['unassigned', 'my', 'all', 'created_by_me'].includes(activeTab);
-      if (leads.length === 0) {
-        if (isLeadTab) setIsInitialLoading(true);
-      } else {
-        if (isLeadTab) setIsSyncing(true);
-      }
+  // 1. Fetch Leads (with per-view cache + AbortController so tab switching is instant & race-free)
+  const fetchLeads = async (clearCache = false) => {
+    const isLeadTab = ['unassigned', 'my', 'all', 'created_by_me'].includes(activeTab);
+    if (clearCache) {
+      leadsTabCacheRef.current.clear();
+    }
 
-      if (activeTab !== 'unassigned' && selectedStatuses.length === 0) {
-        setLeads([]);
-        setIsInitialLoading(false);
-        setIsSyncing(false);
-        return;
-      }
-
-      const params = new URLSearchParams();
-      const viewParam = isLeadTab ? activeTab : 'my';
-      params.append('view', viewParam);
-      if (activeTab !== 'unassigned' && selectedStatuses.length < ALL_STATUS_IDS.length) {
-        params.append('statuses', selectedStatuses.join(','));
-      }
-      if (activeTab !== 'unassigned' && demoFilter !== 'all') params.append('demo_filter', demoFilter);
-      params.append('sort_by', sortBy);
-      if (search.trim()) params.append('search', search.trim());
-
-      const res = await fetch(`/api/leads?${params.toString()}`);
-      if (res.ok) {
-        const data = await res.json();
-        setLeads(data.leads || []);
-      }
-    } catch (err) {
-      console.error('Failed to fetch leads', err);
-    } finally {
+    if (activeTab !== 'unassigned' && selectedStatuses.length === 0) {
+      leadsAbortRef.current?.abort();
+      setLeads([]);
       setIsInitialLoading(false);
       setIsSyncing(false);
+      return;
+    }
+
+    const params = new URLSearchParams();
+    const viewParam = isLeadTab ? activeTab : 'my';
+    params.append('view', viewParam);
+    if (activeTab !== 'unassigned' && selectedStatuses.length < ALL_STATUS_IDS.length) {
+      params.append('statuses', selectedStatuses.join(','));
+    }
+    if (activeTab !== 'unassigned' && demoFilter !== 'all') params.append('demo_filter', demoFilter);
+    params.append('sort_by', sortBy);
+    if (search.trim()) params.append('search', search.trim());
+
+    const cacheKey = params.toString();
+    const cached = !clearCache ? leadsTabCacheRef.current.get(cacheKey) : undefined;
+
+    leadsAbortRef.current?.abort();
+    const controller = new AbortController();
+    leadsAbortRef.current = controller;
+
+    if (cached) {
+      setLeads(cached);
+      setIsInitialLoading(false);
+      if (isLeadTab) setIsSyncing(true);
+    } else if (leads.length === 0) {
+      if (isLeadTab) setIsInitialLoading(true);
+    } else {
+      if (isLeadTab) setIsSyncing(true);
+    }
+
+    try {
+      const res = await fetch(`/api/leads?${cacheKey}`, { signal: controller.signal });
+      if (res.ok && !controller.signal.aborted) {
+        const data = await res.json();
+        if (controller.signal.aborted) return;
+        const fetchedLeads = data.leads || [];
+        setLeads(fetchedLeads);
+        if (leadsTabCacheRef.current.size >= 15) {
+          const oldest = leadsTabCacheRef.current.keys().next().value;
+          if (oldest) leadsTabCacheRef.current.delete(oldest);
+        }
+        leadsTabCacheRef.current.set(cacheKey, fetchedLeads);
+      }
+    } catch (err: any) {
+      if (err?.name === 'AbortError') return;
+      console.error('Failed to fetch leads', err);
+    } finally {
+      if (leadsAbortRef.current === controller && !controller.signal.aborted) {
+        setIsInitialLoading(false);
+        setIsSyncing(false);
+      }
     }
   };
 
@@ -332,14 +367,20 @@ export default function BusinessRelationsPage() {
     }
   }, [user]);
 
-  // Refetch leads when tab, filter, sort, or search changes (after URL/sessionStorage hydration)
+  // Refetch leads when tab, filter, sort, or search changes (instant on tab/filter switch, debounced on typing)
   useEffect(() => {
     if (!prefsHydrated) return;
+    const searchChanged = prevSearchRef.current !== search;
+    prevSearchRef.current = search;
+
     if (['unassigned', 'my', 'all', 'created_by_me'].includes(activeTab)) {
-      const timer = setTimeout(() => {
-        fetchLeads();
-      }, 200);
-      return () => clearTimeout(timer);
+      if (searchChanged) {
+        const timer = setTimeout(() => {
+          fetchLeads(false);
+        }, 200);
+        return () => clearTimeout(timer);
+      }
+      fetchLeads(false);
     }
   }, [prefsHydrated, activeTab, selectedStatuses, demoFilter, sortBy, search]);
 
@@ -353,13 +394,13 @@ export default function BusinessRelationsPage() {
 
       if (!res.ok) {
         alert(data.error || 'Failed to grab lead.');
-        fetchLeads();
+        fetchLeads(true);
         return;
       }
 
       setToastMsg(`Lead ${leadCode} successfully claimed! Moved to 'Assigned to Me'.`);
       setTimeout(() => setToastMsg(''), 4000);
-      fetchLeads();
+      fetchLeads(true);
       setDashboardRefreshKey((k) => k + 1);
     } catch {
       alert('Error claiming lead.');
@@ -375,7 +416,7 @@ export default function BusinessRelationsPage() {
         : `Lead ${newLead.lead_code} created successfully!`
     );
     setTimeout(() => setToastMsg(''), 5000);
-    fetchLeads();
+    fetchLeads(true);
     fetchEnquiries();
     fetchPromoterEnquiries();
     setEnquiryToConvert(null);
@@ -601,18 +642,20 @@ export default function BusinessRelationsPage() {
           </div>
         )}
 
-        {/* 0. LIGHTWEIGHT BR DASHBOARD */}
-        {activeTab === 'dashboard' && (
-          <ActorDashboardPanel
-            mode="br"
-            user={user}
-            refreshTrigger={dashboardRefreshKey}
-            onNavigateTab={(tabId) => {
-              setSelectedStatuses(ALL_STATUS_IDS);
-              setActiveTab(tabId as TabType);
-            }}
-            onOpenLead={(leadId) => setSelectedLeadId(leadId)}
-          />
+        {/* 0. LIGHTWEIGHT BR DASHBOARD (Kept mounted after first visit for instant switching) */}
+        {visitedDashboard && (
+          <div style={{ display: activeTab === 'dashboard' ? 'block' : 'none' }}>
+            <ActorDashboardPanel
+              mode="br"
+              user={user}
+              refreshTrigger={dashboardRefreshKey}
+              onNavigateTab={(tabId) => {
+                setSelectedStatuses(ALL_STATUS_IDS);
+                setActiveTab(tabId as TabType);
+              }}
+              onOpenLead={(leadId) => setSelectedLeadId(leadId)}
+            />
+          </div>
         )}
 
         {/* 1. LEADS PIPELINE VIEWS (Unassigned, Assigned to Me, All Leads, My Generated) */}
@@ -705,7 +748,7 @@ export default function BusinessRelationsPage() {
                         }}
                         title="Click to sort by Demo Slot"
                       >
-                        Demo Slot & Status {columnSort?.column === 'slot' ? (columnSort.direction === 'asc' ? '▲' : '▼') : '↕'}
+                        Demo {columnSort?.column === 'slot' ? (columnSort.direction === 'asc' ? '▲' : '▼') : '↕'}
                       </th>
                       <th
                         onClick={() => handleToggleColumnSort('status')}
@@ -1601,9 +1644,10 @@ export default function BusinessRelationsPage() {
         {/* LEAD DETAIL MODAL */}
         <LeadDetailModal
           leadId={selectedLeadId}
+          initialLeadPreview={selectedLeadPreview}
           onClose={() => setSelectedLeadId(null)}
           onLeadUpdated={() => {
-            fetchLeads();
+            fetchLeads(true);
             setDashboardRefreshKey((k) => k + 1);
           }}
           currentUser={user}

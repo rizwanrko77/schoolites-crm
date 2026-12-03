@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useState, useEffect, useMemo } from 'react';
+import React, { useState, useEffect, useMemo, useRef } from 'react';
 import LeadDetailModal from '@/components/LeadDetailModal';
 import CreateLeadModal from '@/components/CreateLeadModal';
 import LeadTableControls from '@/components/LeadTableControls';
@@ -46,7 +46,7 @@ export default function AdminLeadsPage() {
   const [isSyncing, setIsSyncing] = useState(false);
   const [currentUser, setCurrentUser] = useState<any>(null);
   type AdminTabType = 'all' | 'duplicates' | 'unassigned' | 'won' | 'lost';
-  
+
   // Deterministic initial state for SSR/CSR hydration parity; hydrate URL tab & sessionStorage after mount
   const [tabFilter, setTabFilterState] = useState<AdminTabType>('all');
   const [prefsHydrated, setPrefsHydrated] = useState(false);
@@ -84,16 +84,24 @@ export default function AdminLeadsPage() {
 
       const savedSort = sessionStorage.getItem('admin_leads_sort');
       if (savedSort) setSortBy(savedSort);
-    } catch {}
+    } catch { }
     setPrefsHydrated(true);
   }, []);
 
   const [columnSort, setColumnSort] = useState<{ column: string; direction: 'asc' | 'desc' } | null>(null);
 
   const [selectedLeadId, setSelectedLeadId] = useState<string | null>(null);
+  const selectedLeadPreview = useMemo(
+    () => (selectedLeadId ? leads.find((l) => l.id === selectedLeadId) || null : null),
+    [leads, selectedLeadId]
+  );
   const [isCreateOpen, setIsCreateOpen] = useState(false);
   const [availableManagers, setAvailableManagers] = useState<any[]>([]);
   const [toastMsg, setToastMsg] = useState('');
+  const leadsCacheRef = useRef<Map<string, Lead[]>>(new Map());
+  const leadsAbortRef = useRef<AbortController | null>(null);
+  const lastQueryKeyRef = useRef<string | null>(null);
+  const prevSearchRef = useRef(search);
 
   // Persist filter preferences only after mount hydration
   useEffect(() => {
@@ -102,41 +110,75 @@ export default function AdminLeadsPage() {
       sessionStorage.setItem('admin_leads_search', search);
       sessionStorage.setItem('admin_leads_statuses', JSON.stringify(selectedStatuses));
       sessionStorage.setItem('admin_leads_sort', sortBy);
-    } catch {}
+    } catch { }
   }, [prefsHydrated, search, selectedStatuses, sortBy]);
 
-  const fetchLeads = async () => {
-    try {
-      if (leads.length === 0) {
-        setIsInitialLoading(true);
-      } else {
-        setIsSyncing(true);
-      }
+  const fetchLeads = async (forceRefresh = true) => {
+    if (forceRefresh) {
+      leadsCacheRef.current.clear();
+      lastQueryKeyRef.current = null;
+    }
 
-      if (tabFilter !== 'unassigned' && selectedStatuses.length === 0) {
-        setLeads([]);
-        setIsInitialLoading(false);
-        setIsSyncing(false);
-        return;
-      }
-      const params = new URLSearchParams();
-      if (search.trim()) params.append('search', search.trim());
-      if (tabFilter !== 'unassigned' && selectedStatuses.length < ALL_STATUS_IDS.length) {
-        params.append('statuses', selectedStatuses.join(','));
-      }
-      if (tabFilter !== 'unassigned' && demoFilter !== 'all') params.append('demo_filter', demoFilter);
-      params.append('sort_by', sortBy);
-
-      const res = await fetch(`/api/leads?${params.toString()}`);
-      if (res.ok) {
-        const data = await res.json();
-        setLeads(data.leads || []);
-      }
-    } catch (err) {
-      console.error(err);
-    } finally {
+    if (tabFilter !== 'unassigned' && selectedStatuses.length === 0) {
+      leadsAbortRef.current?.abort();
+      setLeads([]);
       setIsInitialLoading(false);
       setIsSyncing(false);
+      return;
+    }
+
+    const params = new URLSearchParams();
+    if (search.trim()) params.append('search', search.trim());
+    if (tabFilter !== 'unassigned' && selectedStatuses.length < ALL_STATUS_IDS.length) {
+      params.append('statuses', selectedStatuses.join(','));
+    }
+    if (tabFilter !== 'unassigned' && demoFilter !== 'all') params.append('demo_filter', demoFilter);
+    params.append('sort_by', sortBy);
+
+    const queryKey = params.toString();
+    // Client-only subtabs (All / Duplicates / Won) with identical server query params need zero re-fetch
+    if (!forceRefresh && lastQueryKeyRef.current === queryKey) {
+      return;
+    }
+
+    const cached = !forceRefresh ? leadsCacheRef.current.get(queryKey) : undefined;
+    leadsAbortRef.current?.abort();
+    const controller = new AbortController();
+    leadsAbortRef.current = controller;
+
+    if (cached) {
+      setLeads(cached);
+      lastQueryKeyRef.current = queryKey;
+      setIsInitialLoading(false);
+      setIsSyncing(true);
+    } else if (leads.length === 0) {
+      setIsInitialLoading(true);
+    } else {
+      setIsSyncing(true);
+    }
+
+    try {
+      const res = await fetch(`/api/leads?${queryKey}`, { signal: controller.signal });
+      if (res.ok && !controller.signal.aborted) {
+        const data = await res.json();
+        if (controller.signal.aborted) return;
+        const fetchedLeads = data.leads || [];
+        setLeads(fetchedLeads);
+        lastQueryKeyRef.current = queryKey;
+        if (leadsCacheRef.current.size >= 15) {
+          const oldest = leadsCacheRef.current.keys().next().value;
+          if (oldest) leadsCacheRef.current.delete(oldest);
+        }
+        leadsCacheRef.current.set(queryKey, fetchedLeads);
+      }
+    } catch (err: any) {
+      if (err?.name === 'AbortError') return;
+      console.error(err);
+    } finally {
+      if (leadsAbortRef.current === controller && !controller.signal.aborted) {
+        setIsInitialLoading(false);
+        setIsSyncing(false);
+      }
     }
   };
 
@@ -154,10 +196,16 @@ export default function AdminLeadsPage() {
 
   useEffect(() => {
     if (!prefsHydrated) return;
-    const timer = setTimeout(() => {
-      fetchLeads();
-    }, 200);
-    return () => clearTimeout(timer);
+    const searchChanged = prevSearchRef.current !== search;
+    prevSearchRef.current = search;
+
+    if (searchChanged) {
+      const timer = setTimeout(() => {
+        fetchLeads(false);
+      }, 200);
+      return () => clearTimeout(timer);
+    }
+    fetchLeads(false);
   }, [prefsHydrated, tabFilter, search, selectedStatuses, demoFilter, sortBy]);
 
   // Tab Filtering
@@ -412,7 +460,7 @@ export default function AdminLeadsPage() {
                   className="enterprise-th sortable"
                   title="Click to sort by Demo Slot"
                 >
-                  Demo Slot & Status {columnSort?.column === 'slot' ? (columnSort.direction === 'asc' ? '▲' : '▼') : '↕'}
+                  Demo {columnSort?.column === 'slot' ? (columnSort.direction === 'asc' ? '▲' : '▼') : '↕'}
                 </th>
                 <th
                   onClick={() => handleToggleColumnSort('owner')}
@@ -529,13 +577,12 @@ export default function AdminLeadsPage() {
                             <div
                               className="enterprise-avatar"
                               style={{
-                                border: `1.5px solid ${
-                                  lead.owner_role === 'referral' || lead.owner_role === 'promoter'
+                                border: `1.5px solid ${lead.owner_role === 'referral' || lead.owner_role === 'promoter'
                                     ? '#f43f5e'
                                     : lead.owner_role === 'business_relations'
-                                    ? '#fbbf24'
-                                    : '#38bdf8'
-                                }`,
+                                      ? '#fbbf24'
+                                      : '#38bdf8'
+                                  }`,
                               }}
                             >
                               {lead.owner_name.charAt(0).toUpperCase()}
@@ -621,14 +668,15 @@ export default function AdminLeadsPage() {
         onSuccess={(newLead, dup) => {
           setToastMsg(dup ? `Lead ${newLead.lead_code} created! ⚠️ ${dup}` : `Lead ${newLead.lead_code} created!`);
           setTimeout(() => setToastMsg(''), 4000);
-          fetchLeads();
+          fetchLeads(true);
         }}
       />
 
       <LeadDetailModal
         leadId={selectedLeadId}
+        initialLeadPreview={selectedLeadPreview}
         onClose={() => setSelectedLeadId(null)}
-        onLeadUpdated={fetchLeads}
+        onLeadUpdated={() => fetchLeads(true)}
         currentUser={currentUser}
         availableManagers={availableManagers}
       />

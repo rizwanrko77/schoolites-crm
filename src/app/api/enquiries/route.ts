@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { getSessionUser } from '@/lib/auth';
 import { sql } from '@/lib/db';
+import { sanitizeStoredPhone, validatePhoneNumber } from '@/lib/countries';
 import { sendEnquiryConfirmationEmail } from '@/lib/mail';
 
 // GET: Authenticated user fetches their enquiries (or admin fetches all)
@@ -189,14 +190,12 @@ export async function POST(req: NextRequest) {
       }
     }
 
-    // 4. Validate numeric phone number
+    // 4. Validate numeric phone number (preserving optional leading "+")
+    const storedEnquiryPhone = sanitizeStoredPhone(form_data.phone);
     if (form_data.phone) {
-      const cleanPhone = String(form_data.phone).replace(/[^0-9]/g, '');
-      if (cleanPhone.length < 7) {
-        return NextResponse.json(
-          { error: 'Please enter a valid numeric phone number (minimum 7 digits).' },
-          { status: 400 }
-        );
+      const phoneErr = validatePhoneNumber(storedEnquiryPhone, form_data.country, 'Phone number');
+      if (phoneErr) {
+        return NextResponse.json({ error: phoneErr }, { status: 400 });
       }
     }
 
@@ -216,7 +215,7 @@ export async function POST(req: NextRequest) {
         ${owner.id},
         ${promoterId},
         ${form_data.name?.trim() || 'Anonymous Contact'},
-        ${String(form_data.phone || '').trim()},
+        ${storedEnquiryPhone || String(form_data.phone || '').trim()},
         ${form_data.email?.trim() || null},
         ${form_data.institute_type?.trim() || 'School'},
         ${form_data.institute_name?.trim() || null},

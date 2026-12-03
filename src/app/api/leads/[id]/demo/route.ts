@@ -153,7 +153,10 @@ export async function POST(
       }
 
       const validModeList: readonly string[] = VALID_DEMO_MODES;
-      const nextMode = validModeList.includes(rawMode) ? rawMode : existing.preferred_slot_mode || 'Virtual Meet';
+      if (!rawMode || !validModeList.includes(rawMode)) {
+        return NextResponse.json({ error: 'Valid Demo Mode is required.' }, { status: 400 });
+      }
+      const nextMode = rawMode;
       const rawMeetUrl =
         nextMode === 'Virtual Meet'
           ? body.meet_url !== undefined
@@ -161,25 +164,18 @@ export async function POST(
             : existing.demo_meet_url || null
           : null;
       const nextMeetUrl = rawMeetUrl ? sanitizeHttpUrl(rawMeetUrl) : null;
-      if (nextMode === 'Virtual Meet' && body.meet_url !== undefined && rawMeetUrl && !nextMeetUrl) {
+      if (nextMode === 'Virtual Meet' && rawMeetUrl && !nextMeetUrl) {
         return NextResponse.json(
           { error: 'Demo Meeting URL must be a valid link starting with http:// or https://.' },
           { status: 400 }
         );
       }
 
-      // Respect Admin config if demo_meet_url is marked mandatory for Virtual Meet
       if (nextMode === 'Virtual Meet' && !nextMeetUrl) {
-        try {
-          const urlCfg = await sql`
-            SELECT is_visible, is_required FROM form_field_configs
-            WHERE form_type = 'lead' AND field_key = 'demo_meet_url'
-            LIMIT 1
-          `;
-          if (urlCfg.length > 0 && urlCfg[0].is_visible && urlCfg[0].is_required) {
-            return NextResponse.json({ error: 'Demo Meeting URL is required for Virtual Meet demos.' }, { status: 400 });
-          }
-        } catch {}
+        return NextResponse.json(
+          { error: 'Demo Meeting URL is required for Virtual Meet demos.' },
+          { status: 400 }
+        );
       }
 
       const nextLeadStatus =

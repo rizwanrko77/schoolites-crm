@@ -114,6 +114,7 @@ export default function AdminDatabasePage() {
   const [activeTab, setActiveTab] = useState<'all' | 'fresh' | 'assigned' | 'requests'>('all');
   const [records, setRecords] = useState<PlaceRecord[]>([]);
   const [loading, setLoading] = useState(true);
+  const [isSyncing, setIsSyncing] = useState(false);
   const [stats, setStats] = useState({
     total_records: 0,
     fresh_count: 0,
@@ -138,12 +139,31 @@ export default function AdminDatabasePage() {
   // Requests queue state
   const [requests, setRequests] = useState<DataRequestItem[]>([]);
   const [requestsLoading, setRequestsLoading] = useState(false);
+  const [requestsSyncing, setRequestsSyncing] = useState(false);
+
+  const placesTabCacheRef = useRef<
+    Map<
+      string,
+      {
+        records: PlaceRecord[];
+        stats: typeof stats;
+        cities: string[];
+        dbUsers: DBUser[];
+        pagination: { total: number; totalPages: number; limit: number };
+      }
+    >
+  >(new Map());
+  const placesAbortRef = useRef<AbortController | null>(null);
+  const requestsAbortRef = useRef<AbortController | null>(null);
+  const hasLoadedRequestsRef = useRef(false);
+  const prevPlacesSearchRef = useRef(search);
 
   // Detail & History Drawer
   const [selectedPlaceId, setSelectedPlaceId] = useState<string | null>(null);
   const [drawerPlace, setDrawerPlace] = useState<PlaceRecord | null>(null);
   const [drawerHistory, setDrawerHistory] = useState<PlaceHistoryItem[]>([]);
   const [drawerLoading, setDrawerLoading] = useState(false);
+  const drawerAbortRef = useRef<AbortController | null>(null);
 
   // Modals
   const [isCsvModalOpen, setIsCsvModalOpen] = useState(false);
@@ -177,9 +197,32 @@ export default function AdminDatabasePage() {
 
   const [toastMsg, setToastMsg] = useState('');
 
-  const fetchPlaces = async () => {
-    try {
+  const fetchPlaces = async (clearCache = true) => {
+    placesAbortRef.current?.abort();
+    const controller = new AbortController();
+    placesAbortRef.current = controller;
+
+    if (clearCache) {
+      placesTabCacheRef.current.clear();
+    }
+
+    const cacheKey = `${activeTab}|${search.trim()}|${selectedCity}|${selectedStatus}|${selectedUser}|${page}`;
+    const cached = !clearCache ? placesTabCacheRef.current.get(cacheKey) : undefined;
+
+    if (cached) {
+      setRecords(cached.records);
+      setStats(cached.stats);
+      setCities(cached.cities);
+      setDbUsers(cached.dbUsers);
+      setPagination(cached.pagination);
+      setLoading(false);
+      setIsSyncing(true);
+    } else {
       setLoading(true);
+      setIsSyncing(false);
+    }
+
+    try {
       const params = new URLSearchParams();
       if (search.trim()) params.append('search', search.trim());
       if (selectedCity !== 'all') params.append('city', selectedCity);
@@ -198,37 +241,78 @@ export default function AdminDatabasePage() {
         if (selectedStatus !== 'all') params.append('status', selectedStatus);
       }
 
-      const res = await fetch(`/api/admin/places?${params.toString()}`);
+      const res = await fetch(`/api/admin/places?${params.toString()}`, { signal: controller.signal });
       if (!res.ok) throw new Error('Failed to fetch places');
       const data = await res.json();
-      setRecords(data.records || []);
-      setStats(data.stats || stats);
-      setCities(data.cities || []);
-      setDbUsers(data.dbUsers || []);
+      if (controller.signal.aborted) return;
+
+      const nextRecords = data.records || [];
+      const nextStats = data.stats || stats;
+      const nextCities = data.cities || [];
+      const nextDbUsers = data.dbUsers || [];
+      const nextPagination = data.pagination || pagination;
+
+      setRecords(nextRecords);
+      setStats(nextStats);
+      setCities(nextCities);
+      setDbUsers(nextDbUsers);
       if (data.pagination) {
         setPagination(data.pagination);
         if (data.pagination.totalPages > 0 && page > data.pagination.totalPages) {
           setPage(1);
         }
       }
+
+      if (placesTabCacheRef.current.size >= 20) {
+        const oldestKey = placesTabCacheRef.current.keys().next().value;
+        if (oldestKey) placesTabCacheRef.current.delete(oldestKey);
+      }
+      placesTabCacheRef.current.set(cacheKey, {
+        records: nextRecords,
+        stats: nextStats,
+        cities: nextCities,
+        dbUsers: nextDbUsers,
+        pagination: nextPagination,
+      });
     } catch (err: any) {
+      if (err?.name === 'AbortError') return;
       console.error(err);
     } finally {
-      setLoading(false);
+      if (placesAbortRef.current === controller && !controller.signal.aborted) {
+        setLoading(false);
+        setIsSyncing(false);
+      }
     }
   };
 
-  const fetchRequests = async () => {
-    try {
+  const fetchRequests = async (force = true) => {
+    requestsAbortRef.current?.abort();
+    const controller = new AbortController();
+    requestsAbortRef.current = controller;
+
+    if (!force && hasLoadedRequestsRef.current) {
+      setRequestsLoading(false);
+      setRequestsSyncing(true);
+    } else {
       setRequestsLoading(true);
-      const res = await fetch('/api/admin/places/requests?status=all');
+      setRequestsSyncing(false);
+    }
+
+    try {
+      const res = await fetch('/api/admin/places/requests?status=all', { signal: controller.signal });
       if (!res.ok) throw new Error('Failed to load data requests');
       const data = await res.json();
+      if (controller.signal.aborted) return;
       setRequests(data.requests || []);
+      hasLoadedRequestsRef.current = true;
     } catch (err: any) {
+      if (err?.name === 'AbortError') return;
       console.error(err);
     } finally {
-      setRequestsLoading(false);
+      if (requestsAbortRef.current === controller && !controller.signal.aborted) {
+        setRequestsLoading(false);
+        setRequestsSyncing(false);
+      }
     }
   };
 
@@ -247,37 +331,58 @@ export default function AdminDatabasePage() {
   }, [isCountryDropdownOpen]);
 
   useEffect(() => {
-    const timer = setTimeout(() => {
+    const searchChanged = prevPlacesSearchRef.current !== search;
+    prevPlacesSearchRef.current = search;
+
+    const run = () => {
       if (activeTab === 'requests') {
-        fetchRequests();
+        fetchRequests(false);
       } else {
-        fetchPlaces();
+        fetchPlaces(false);
       }
-    }, 200);
-    return () => clearTimeout(timer);
+    };
+
+    if (searchChanged && activeTab !== 'requests') {
+      const timer = setTimeout(run, 200);
+      return () => clearTimeout(timer);
+    }
+    run();
   }, [search, selectedCity, selectedStatus, selectedUser, page, activeTab]);
 
-  // Load place details for Drawer
+  // Load place details for Drawer (seed from loaded table row for instant preview while audit history fetches)
   const openDrawer = async (placeId: string) => {
+    drawerAbortRef.current?.abort();
+    const controller = new AbortController();
+    drawerAbortRef.current = controller;
+
+    const previewRow = records.find((r) => r.id === placeId) || null;
     setSelectedPlaceId(placeId);
+    setDrawerPlace(previewRow);
+    setDrawerHistory([]);
     setDrawerLoading(true);
     try {
-      const res = await fetch(`/api/admin/places/${placeId}`);
+      const res = await fetch(`/api/admin/places/${placeId}`, { signal: controller.signal });
       if (!res.ok) throw new Error('Failed to load place details');
       const data = await res.json();
+      if (controller.signal.aborted) return;
       setDrawerPlace(data.place);
       setDrawerHistory(data.history || []);
     } catch (err: any) {
-      alert(err.message);
+      if (err?.name === 'AbortError') return;
+      if (!previewRow) alert(err.message);
     } finally {
-      setDrawerLoading(false);
+      if (drawerAbortRef.current === controller && !controller.signal.aborted) {
+        setDrawerLoading(false);
+      }
     }
   };
 
   const closeDrawer = () => {
+    drawerAbortRef.current?.abort();
     setSelectedPlaceId(null);
     setDrawerPlace(null);
     setDrawerHistory([]);
+    setDrawerLoading(false);
   };
 
   const handleSelectAll = (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -770,9 +875,14 @@ export default function AdminDatabasePage() {
                 Requests submitted by team members when their unworked prospect count reached 10 or less.
               </p>
             </div>
-            <button onClick={fetchRequests} className="btn-secondary" style={{ padding: '6px 12px', fontSize: '0.8rem' }}>
-              🔄 Refresh Queue
-            </button>
+            <div style={{ display: 'flex', alignItems: 'center', gap: '10px' }}>
+              {requestsSyncing && (
+                <span style={{ fontSize: '0.76rem', color: '#38bdf8', fontWeight: 600 }}>⟳ Syncing...</span>
+              )}
+              <button onClick={() => fetchRequests(true)} className="btn-secondary" style={{ padding: '6px 12px', fontSize: '0.8rem' }}>
+                🔄 Refresh Queue
+              </button>
+            </div>
           </div>
 
           <div className="table-responsive">
@@ -1124,6 +1234,11 @@ export default function AdminDatabasePage() {
 
           {/* Records Table */}
           <div className="glass-panel" style={{ overflow: 'hidden' }}>
+            {isSyncing && (
+              <div style={{ padding: '6px 16px', background: 'rgba(56, 189, 248, 0.08)', borderBottom: '1px solid rgba(56, 189, 248, 0.2)', fontSize: '0.76rem', color: '#38bdf8', fontWeight: 600 }}>
+                ⟳ Syncing latest records...
+              </div>
+            )}
             <div className="table-responsive">
               <table className="enterprise-table">
                 <thead>
@@ -1379,7 +1494,7 @@ export default function AdminDatabasePage() {
             }}
             onClick={(e) => e.stopPropagation()}
           >
-            {drawerLoading || !drawerPlace ? (
+            {!drawerPlace ? (
               <div style={{ padding: '40px', textAlign: 'center', color: 'var(--text-muted)' }}>
                 Loading full metadata and audit trail...
               </div>
@@ -1593,7 +1708,11 @@ export default function AdminDatabasePage() {
                     <span>📜</span> Complete Audit History Trail
                   </h4>
                   <div style={{ display: 'flex', flexDirection: 'column', gap: '10px' }}>
-                    {drawerHistory.length === 0 ? (
+                    {drawerLoading ? (
+                      <div style={{ padding: '16px', textAlign: 'center', color: 'var(--text-muted)', fontSize: '0.84rem' }}>
+                        Loading audit history...
+                      </div>
+                    ) : drawerHistory.length === 0 ? (
                       <div style={{ padding: '16px', textAlign: 'center', color: 'var(--text-muted)', fontSize: '0.84rem' }}>
                         No history entries recorded yet.
                       </div>

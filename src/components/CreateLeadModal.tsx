@@ -1,9 +1,16 @@
 'use client';
 
 import React, { useState, useEffect, useRef } from 'react';
-import { COUNTRIES } from '@/lib/countries';
+import {
+  COUNTRIES,
+  combinePhoneWithDialCode,
+  splitPhoneByCountry,
+  updatePhoneForCountryChange,
+  validatePhoneNumber,
+} from '@/lib/countries';
+import PhoneInputWithCountryCode from '@/components/PhoneInputWithCountryCode';
 import { ACTIVE_DEMO_MODES, getDemoStatusMeta, resolveEffectiveDemoStatus } from '@/lib/leadStatuses';
-import { formatSlotDate, formatSlotTime, toSlotDateKey } from '@/lib/slotFormat';
+import { formatSlotDate, formatSlotTime, sanitizeHttpUrl, toSlotDateKey } from '@/lib/slotFormat';
 
 const STUDENT_STRENGTH_OPTIONS = [
   'Unsure',
@@ -15,6 +22,18 @@ const STUDENT_STRENGTH_OPTIONS = [
   '3000 - 4000',
   '4000+',
 ];
+
+interface FieldConfig {
+  field_key: string;
+  label: string;
+  category: string;
+  field_type: string;
+  options: string[];
+  is_visible: boolean;
+  is_required: boolean;
+}
+
+let cachedLeadFieldConfigs: Record<string, FieldConfig> | null = null;
 
 export const EXPECTED_START_OPTIONS = [
   'Immediately (Within 1-2 weeks)',
@@ -122,17 +141,9 @@ export default function CreateLeadModal({
   const countryDropdownRef = useRef<HTMLDivElement | null>(null);
 
   // Dynamic Admin Form Field Configurations State
-  interface FieldConfig {
-    field_key: string;
-    label: string;
-    category: string;
-    field_type: string;
-    options: string[];
-    is_visible: boolean;
-    is_required: boolean;
-  }
-
-  const [fieldConfigs, setFieldConfigs] = useState<Record<string, FieldConfig>>({});
+  const [fieldConfigs, setFieldConfigs] = useState<Record<string, FieldConfig>>(
+    () => cachedLeadFieldConfigs || {}
+  );
 
   // Core fields that must never be hidden to maintain CRM integrity
   const CORE_REQUIRED_FIELDS = ['institute_name', 'spoc_name', 'spoc_phone'];
@@ -151,32 +162,38 @@ export default function CreateLeadModal({
 
   const isAnyVisible = (keys: string[]): boolean => keys.some((k) => isVisible(k));
 
-  // Fetch lead field configs from /api/leads/config when modal opens
+  // Fetch lead field configs from /api/leads/config using stale-while-revalidate module cache
   useEffect(() => {
     if (!isOpen) return;
+    if (cachedLeadFieldConfigs) {
+      setFieldConfigs(cachedLeadFieldConfigs);
+    }
 
-    let mounted = true;
+    const controller = new AbortController();
     async function loadConfigs() {
       try {
-        const res = await fetch('/api/leads/config');
+        const res = await fetch('/api/leads/config', { signal: controller.signal });
         if (res.ok) {
           const data = await res.json();
-          if (mounted && Array.isArray(data.configs)) {
+          if (!controller.signal.aborted && Array.isArray(data.configs)) {
             const map: Record<string, FieldConfig> = {};
             data.configs.forEach((c: FieldConfig) => {
               map[c.field_key] = c;
             });
+            cachedLeadFieldConfigs = map;
             setFieldConfigs(map);
           }
         }
-      } catch (err) {
-        console.warn('Failed to load lead field configs, using defaults', err);
+      } catch (err: any) {
+        if (err?.name !== 'AbortError') {
+          console.warn('Failed to load lead field configs, using defaults', err);
+        }
       }
     }
 
     loadConfigs();
     return () => {
-      mounted = false;
+      controller.abort();
     };
   }, [isOpen]);
 
@@ -195,7 +212,13 @@ export default function CreateLeadModal({
   useEffect(() => {
     if (!isOpen) return;
 
+    const normalizePrefillPhone = (raw: string | null | undefined, countryName: string) => {
+      const s = splitPhoneByCountry(raw, countryName);
+      return s.localNumber ? combinePhoneWithDialCode(s.dialCode, s.localNumber) : '';
+    };
+
     if (leadToEdit) {
+      const editCountry = leadToEdit.country || 'India';
       const isDmSame =
         leadToEdit.dm_same_as_spoc !== undefined && leadToEdit.dm_same_as_spoc !== null
           ? Boolean(leadToEdit.dm_same_as_spoc)
@@ -210,23 +233,23 @@ export default function CreateLeadModal({
         ...INITIAL_BLANK_LEAD_FORM,
         institute_type: leadToEdit.institute_type || 'School',
         institute_name: leadToEdit.institute_name || '',
-        country: leadToEdit.country || 'India',
+        country: editCountry,
         city: leadToEdit.city || '',
         student_strength: mapStudentStrength(leadToEdit.student_strength) || leadToEdit.student_strength || '',
         current_erp: leadToEdit.current_erp || 'unsure',
         current_erp_name: leadToEdit.current_erp_name || '',
         spoc_name: leadToEdit.spoc_name || '',
         spoc_role: leadToEdit.spoc_role || '',
-        spoc_phone: leadToEdit.spoc_phone || '',
+        spoc_phone: normalizePrefillPhone(leadToEdit.spoc_phone, editCountry),
         spoc_email: leadToEdit.spoc_email || '',
         dm_same_as_spoc: isDmSame,
         dm_name: leadToEdit.dm_name || '',
         dm_role: leadToEdit.dm_role || '',
-        dm_phone: leadToEdit.dm_phone || '',
+        dm_phone: normalizePrefillPhone(leadToEdit.dm_phone, editCountry),
         dm_email: leadToEdit.dm_email || '',
         additional_contact_name: leadToEdit.additional_contact_name || '',
         additional_contact_role: leadToEdit.additional_contact_role || '',
-        additional_contact_phone: leadToEdit.additional_contact_phone || '',
+        additional_contact_phone: normalizePrefillPhone(leadToEdit.additional_contact_phone, editCountry),
         additional_contact_email: leadToEdit.additional_contact_email || '',
         decision_flow: leadToEdit.decision_flow || '',
         preferred_slot_date: toSlotDateKey(leadToEdit.preferred_slot_date),
@@ -259,18 +282,19 @@ export default function CreateLeadModal({
       setShowAdditionalContact(hasAdditionalContact);
       setError('');
     } else if (initialEnquiry) {
+      const enqCountry = initialEnquiry.country || 'India';
       setFormData({
         ...INITIAL_BLANK_LEAD_FORM,
         institute_type: initialEnquiry.institute_type || '',
         institute_name: initialEnquiry.institute_name || '',
-        country: initialEnquiry.country || 'India',
+        country: enqCountry,
         city: initialEnquiry.city || '',
         student_strength: initialEnquiry.student_count ? mapStudentStrength(initialEnquiry.student_count) : '',
         current_erp: '',
         current_erp_name: '',
         spoc_name: initialEnquiry.spoc_name || '',
         spoc_role: '',
-        spoc_phone: initialEnquiry.phone || '',
+        spoc_phone: normalizePrefillPhone(initialEnquiry.phone, enqCountry),
         spoc_email: initialEnquiry.email || '',
         dm_same_as_spoc: false,
         dm_name: '',
@@ -311,24 +335,30 @@ export default function CreateLeadModal({
         .filter(Boolean)
         .join('\n');
 
+      const placeCountry = initialPlace.country || 'India';
+      const placePrimaryPhone = normalizePrefillPhone(
+        initialPlace.primary_phone || initialPlace.alternative_phone,
+        placeCountry
+      );
+
       setFormData({
         ...INITIAL_BLANK_LEAD_FORM,
         institute_type: initialPlace.primary_type ? initialPlace.primary_type.replace(/_/g, ' ') : 'School',
         institute_name: initialPlace.name || '',
-        country: initialPlace.country || 'India',
+        country: placeCountry,
         city: initialPlace.city || '',
         student_strength: '',
         current_erp: prefillCurrentErp,
         current_erp_name: '',
         spoc_name: initialPlace.name ? `${initialPlace.name} Admin` : '',
         spoc_role: 'Principal / Administrator',
-        spoc_phone: initialPlace.primary_phone || initialPlace.alternative_phone || '',
+        spoc_phone: placePrimaryPhone,
         spoc_email: initialPlace.email || '',
-        dm_same_as_spoc: true,
-        dm_name: initialPlace.name ? `${initialPlace.name} Admin` : '',
-        dm_role: 'Principal / Administrator',
-        dm_phone: initialPlace.primary_phone || initialPlace.alternative_phone || '',
-        dm_email: initialPlace.email || '',
+        dm_same_as_spoc: false,
+        dm_name: '',
+        dm_role: '',
+        dm_phone: '',
+        dm_email: '',
         additional_contact_name: '',
         additional_contact_role: '',
         additional_contact_phone: '',
@@ -376,7 +406,7 @@ export default function CreateLeadModal({
       }
       setError('');
     }
-  }, [isOpen, initialEnquiry, leadToEdit]);
+  }, [isOpen, initialEnquiry, initialPlace, leadToEdit]);
 
   // Auto-save form draft to localStorage whenever fields change (for fresh leads, not inbound conversions or edits)
   useEffect(() => {
@@ -427,13 +457,28 @@ export default function CreateLeadModal({
     try {
       localStorage.removeItem(DRAFT_STORAGE_KEY);
     } catch (e) { }
-    setFormData(INITIAL_BLANK_LEAD_FORM);
+    setFormData((prev: any) => ({
+      ...INITIAL_BLANK_LEAD_FORM,
+      ...(isSourcePhoneLocked
+        ? {
+            spoc_phone: prev.spoc_phone,
+            source_enquiry_id: prev.source_enquiry_id,
+          }
+        : {}),
+    }));
     setStartPreset('');
     setCustomStartDate('');
     setShowAdditionalContact(false);
     setError('');
   };
 
+
+  const isSourcePhoneLocked =
+    !leadToEdit &&
+    Boolean(
+      (initialPlace && (initialPlace.primary_phone || initialPlace.alternative_phone)) ||
+      (initialEnquiry && initialEnquiry.phone)
+    );
 
   if (!isOpen) return null;
 
@@ -454,15 +499,53 @@ export default function CreateLeadModal({
       return;
     }
 
-    const cleanSpocPhone = String(formData.spoc_phone).replace(/[^0-9]/g, '');
-    if (cleanSpocPhone.length < 7) {
-      setError('SPOC Phone must contain at least 7 numeric digits.');
+    const spocPhoneErr = validatePhoneNumber(formData.spoc_phone, formData.country, 'SPOC Phone');
+    if (spocPhoneErr) {
+      setError(spocPhoneErr);
       return;
     }
+    if (!formData.dm_same_as_spoc && formData.dm_phone) {
+      const dmPhoneErr = validatePhoneNumber(formData.dm_phone, formData.country, 'DM Phone');
+      if (dmPhoneErr) {
+        setError(dmPhoneErr);
+        return;
+      }
+    }
+    if (showAdditionalContact && formData.additional_contact_phone) {
+      const addPhoneErr = validatePhoneNumber(
+        formData.additional_contact_phone,
+        formData.country,
+        'Additional Contact Phone'
+      );
+      if (addPhoneErr) {
+        setError(addPhoneErr);
+        return;
+      }
+    }
 
-    if (!leadToEdit && formData.preferred_slot_time && !formData.preferred_slot_date) {
-      setError('Please select a Demo Slot Date when specifying a Demo Time.');
-      return;
+    if (!leadToEdit) {
+      if (!formData.preferred_slot_date) {
+        setError('Demo Slot Date is mandatory.');
+        return;
+      }
+      if (!formData.preferred_slot_time) {
+        setError('Demo Slot Time is mandatory.');
+        return;
+      }
+      if (!formData.preferred_slot_mode) {
+        setError('Demo Mode is mandatory.');
+        return;
+      }
+      if (formData.preferred_slot_mode === 'Virtual Meet') {
+        if (!String(formData.demo_meet_url || '').trim()) {
+          setError('Demo Meeting URL is mandatory for Virtual Meet demos.');
+          return;
+        }
+        if (!sanitizeHttpUrl(formData.demo_meet_url)) {
+          setError('Demo Meeting URL must be a valid link starting with http:// or https://.');
+          return;
+        }
+      }
     }
 
     // Dynamic Validation against Admin Form Field Configurations
@@ -729,7 +812,19 @@ export default function CreateLeadModal({
                             <div
                               key={c}
                               onClick={() => {
-                                setFormData((prev: any) => ({ ...prev, country: c }));
+                                setFormData((prev: any) => ({
+                                  ...prev,
+                                  country: c,
+                                  spoc_phone: isSourcePhoneLocked
+                                    ? prev.spoc_phone
+                                    : updatePhoneForCountryChange(prev.spoc_phone, prev.country, c),
+                                  dm_phone: updatePhoneForCountryChange(prev.dm_phone, prev.country, c),
+                                  additional_contact_phone: updatePhoneForCountryChange(
+                                    prev.additional_contact_phone,
+                                    prev.country,
+                                    c
+                                  ),
+                                }));
                                 setIsCountryOpen(false);
                               }}
                               style={{
@@ -878,17 +973,25 @@ export default function CreateLeadModal({
 
               <div>
                 <label style={{ display: 'block', fontSize: '0.82rem', fontWeight: 600, color: 'var(--text-secondary)', marginBottom: '5px' }}>
-                  SPOC Phone / WhatsApp *
+                  SPOC Phone / WhatsApp * {isSourcePhoneLocked && <span style={{ fontSize: '0.72rem', color: '#94a3b8', fontWeight: 500 }}>(🔒 Source Locked)</span>}
                 </label>
-                <input
-                  type="tel"
-                  inputMode="numeric"
-                  placeholder="e.g. 9876543210"
+                <PhoneInputWithCountryCode
                   value={formData.spoc_phone}
-                  onChange={(e) => setFormData({ ...formData, spoc_phone: e.target.value.replace(/[^0-9]/g, '') })}
-                  className="input-field"
+                  country={formData.country}
+                  placeholder="e.g. 9876543210"
+                  readOnly={isSourcePhoneLocked}
+                  onChange={(val) => {
+                    if (!isSourcePhoneLocked) {
+                      setFormData({ ...formData, spoc_phone: val });
+                    }
+                  }}
                   required
                 />
+                {isSourcePhoneLocked && (
+                  <p style={{ fontSize: '0.72rem', color: 'var(--text-muted)', marginTop: '4px' }}>
+                    Original source number is locked. Add alternate mobile numbers in Decision Maker, Additional Contact, or Details.
+                  </p>
+                )}
               </div>
 
               {isVisible('spoc_email') && (
@@ -975,13 +1078,11 @@ export default function CreateLeadModal({
                     <label style={{ display: 'block', fontSize: '0.82rem', fontWeight: 600, color: 'var(--text-secondary)', marginBottom: '5px' }}>
                       DM Mobile / WhatsApp {isRequired('dm_phone', true) ? '*' : ''}
                     </label>
-                    <input
-                      type="tel"
-                      inputMode="numeric"
-                      placeholder="Direct mobile number"
+                    <PhoneInputWithCountryCode
                       value={formData.dm_phone}
-                      onChange={(e) => setFormData({ ...formData, dm_phone: e.target.value.replace(/[^0-9]/g, '') })}
-                      className="input-field"
+                      country={formData.country}
+                      placeholder="Direct mobile number"
+                      onChange={(val) => setFormData({ ...formData, dm_phone: val })}
                       required={!formData.dm_same_as_spoc && isRequired('dm_phone', true)}
                     />
                   </div>
@@ -1123,13 +1224,11 @@ export default function CreateLeadModal({
                           <label style={{ display: 'block', fontSize: '0.82rem', fontWeight: 600, color: 'var(--text-secondary)', marginBottom: '5px' }}>
                             Mobile / WhatsApp {isRequired('additional_contact_phone', false) ? '*' : ''}
                           </label>
-                          <input
-                            type="tel"
-                            inputMode="numeric"
-                            placeholder="Direct contact number"
+                          <PhoneInputWithCountryCode
                             value={formData.additional_contact_phone}
-                            onChange={(e) => setFormData({ ...formData, additional_contact_phone: e.target.value.replace(/[^0-9]/g, '') })}
-                            className="input-field"
+                            country={formData.country}
+                            placeholder="Direct contact number"
+                            onChange={(val) => setFormData({ ...formData, additional_contact_phone: val })}
                             required={showAdditionalContact && isRequired('additional_contact_phone', false)}
                           />
                         </div>
@@ -1202,7 +1301,7 @@ export default function CreateLeadModal({
                   {isVisible('preferred_slot_date') && (
                     <div>
                       <label style={{ display: 'block', fontSize: '0.82rem', fontWeight: 600, color: 'var(--text-secondary)', marginBottom: '5px' }}>
-                        {fieldConfigs['preferred_slot_date']?.label || 'Demo Slot Date'} {isRequired('preferred_slot_date', false) ? '*' : ''}
+                        {fieldConfigs['preferred_slot_date']?.label || 'Demo Slot Date'} *
                       </label>
                       <input
                         type="date"
@@ -1210,7 +1309,7 @@ export default function CreateLeadModal({
                         onChange={(e) => setFormData({ ...formData, preferred_slot_date: e.target.value })}
                         className="input-field"
                         style={{ colorScheme: 'dark' }}
-                        required={isRequired('preferred_slot_date', false)}
+                        required
                       />
                     </div>
                   )}
@@ -1218,7 +1317,7 @@ export default function CreateLeadModal({
                   {isVisible('preferred_slot_time') && (
                     <div>
                       <label style={{ display: 'block', fontSize: '0.82rem', fontWeight: 600, color: 'var(--text-secondary)', marginBottom: '5px' }}>
-                        {fieldConfigs['preferred_slot_time']?.label || 'Demo Slot Time'} {isRequired('preferred_slot_time', false) ? '*' : ''}
+                        {fieldConfigs['preferred_slot_time']?.label || 'Demo Slot Time'} *
                       </label>
                       <input
                         type="time"
@@ -1226,7 +1325,7 @@ export default function CreateLeadModal({
                         onChange={(e) => setFormData({ ...formData, preferred_slot_time: e.target.value })}
                         className="input-field"
                         style={{ colorScheme: 'dark' }}
-                        required={isRequired('preferred_slot_time', false)}
+                        required
                       />
                     </div>
                   )}
@@ -1234,7 +1333,7 @@ export default function CreateLeadModal({
                   {isVisible('preferred_slot_mode') && (
                     <div>
                       <label style={{ display: 'block', fontSize: '0.82rem', fontWeight: 600, color: 'var(--text-secondary)', marginBottom: '5px' }}>
-                        {fieldConfigs['preferred_slot_mode']?.label || 'Demo Mode'} {isRequired('preferred_slot_mode', false) ? '*' : ''}
+                        {fieldConfigs['preferred_slot_mode']?.label || 'Demo Mode'} *
                       </label>
                       <select
                         value={formData.preferred_slot_mode}
@@ -1247,7 +1346,7 @@ export default function CreateLeadModal({
                         }
                         className="input-field"
                         style={{ background: '#0f172a' }}
-                        required={isRequired('preferred_slot_mode', false)}
+                        required
                       >
                         <option value="">-- Select Demo Mode --</option>
                         {(Array.isArray(fieldConfigs['preferred_slot_mode']?.options) && fieldConfigs['preferred_slot_mode'].options.length > 0
@@ -1265,7 +1364,7 @@ export default function CreateLeadModal({
                   {isVisible('demo_meet_url') && formData.preferred_slot_mode === 'Virtual Meet' && (
                     <div style={{ gridColumn: '1 / -1', animation: 'fadeIn 0.15s ease' }}>
                       <label style={{ display: 'block', fontSize: '0.82rem', fontWeight: 600, color: 'var(--text-secondary)', marginBottom: '5px' }}>
-                        {fieldConfigs['demo_meet_url']?.label || 'Demo Meeting URL'} {isRequired('demo_meet_url', false) ? '*' : ''}
+                        {fieldConfigs['demo_meet_url']?.label || 'Demo Meeting URL'} *
                       </label>
                       <input
                         type="url"
@@ -1274,7 +1373,7 @@ export default function CreateLeadModal({
                         onChange={(e) => setFormData({ ...formData, demo_meet_url: e.target.value })}
                         className="input-field"
                         style={{ width: '100%' }}
-                        required={isRequired('demo_meet_url', false)}
+                        required
                       />
                     </div>
                   )}

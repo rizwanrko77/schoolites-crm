@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { getSessionUser } from '@/lib/auth';
 import { sql } from '@/lib/db';
+import { sanitizeStoredPhone, validatePhoneNumber } from '@/lib/countries';
 import { toSlotDateKey } from '@/lib/slotFormat';
 
 export async function GET(
@@ -57,86 +58,89 @@ export async function GET(
       return NextResponse.json({ error: 'Unauthorized to view this lead.' }, { status: 403 });
     }
 
-    // Fetch notes (newest first):
-    // - Admin sees all
-    // - Assigned BR Manager sees all global remarks + their own personal notes + personal notes written by previous BR managers on this lead
-    // - Lead Creator (owner) sees global remarks + their own personal notes
-    // - Unassigned / non-owner / non-manager actors (e.g. BR inspecting Unassigned Pool) see ONLY global remarks
-    let notes;
+    // Fetch notes, audit history, contract, and invoices in parallel (keeping strict role scoping after auth + leadRes)
     const isLeadManager = user.role === 'business_relations' && lead.manager_id === user.id;
     const isLeadOwner = lead.owner_id === user.id;
+    const canSeeContracts = user.role === 'admin' || user.role === 'business_relations';
 
-    if (user.role === 'admin') {
-      notes = await sql`
-        SELECT n.id, n.author_id, n.visibility, n.content, n.created_at,
-               u.name as author_name, u.user_code as author_code, u.role as author_role
-        FROM record_notes n
-        JOIN users u ON n.author_id = u.id
-        WHERE n.record_type = 'lead' AND n.record_id = ${id}
-        ORDER BY n.created_at DESC
-      `;
-    } else if (isLeadManager) {
-      notes = await sql`
-        SELECT n.id, n.author_id, n.visibility, n.content, n.created_at,
-               u.name as author_name, u.user_code as author_code, u.role as author_role
-        FROM record_notes n
-        JOIN users u ON n.author_id = u.id
-        WHERE n.record_type = 'lead' AND n.record_id = ${id}
-          AND (n.visibility = 'global' OR n.author_id = ${user.id} OR u.role = 'business_relations')
-        ORDER BY n.created_at DESC
-      `;
-    } else if (isLeadOwner) {
-      notes = await sql`
-        SELECT n.id, n.author_id, n.visibility, n.content, n.created_at,
-               u.name as author_name, u.user_code as author_code, u.role as author_role
-        FROM record_notes n
-        JOIN users u ON n.author_id = u.id
-        WHERE n.record_type = 'lead' AND n.record_id = ${id}
-          AND (n.visibility = 'global' OR n.author_id = ${user.id})
-        ORDER BY n.created_at DESC
-      `;
-    } else {
-      notes = await sql`
-        SELECT n.id, n.author_id, n.visibility, n.content, n.created_at,
-               u.name as author_name, u.user_code as author_code, u.role as author_role
-        FROM record_notes n
-        JOIN users u ON n.author_id = u.id
-        WHERE n.record_type = 'lead' AND n.record_id = ${id}
-          AND n.visibility = 'global'
-        ORDER BY n.created_at DESC
-      `;
-    }
+    const notesPromise =
+      user.role === 'admin'
+        ? sql`
+            SELECT n.id, n.author_id, n.visibility, n.content, n.created_at,
+                   u.name as author_name, u.user_code as author_code, u.role as author_role
+            FROM record_notes n
+            JOIN users u ON n.author_id = u.id
+            WHERE n.record_type = 'lead' AND n.record_id = ${id}
+            ORDER BY n.created_at DESC
+          `
+        : isLeadManager
+          ? sql`
+              SELECT n.id, n.author_id, n.visibility, n.content, n.created_at,
+                     u.name as author_name, u.user_code as author_code, u.role as author_role
+              FROM record_notes n
+              JOIN users u ON n.author_id = u.id
+              WHERE n.record_type = 'lead' AND n.record_id = ${id}
+                AND (n.visibility = 'global' OR n.author_id = ${user.id} OR u.role = 'business_relations')
+              ORDER BY n.created_at DESC
+            `
+          : isLeadOwner
+            ? sql`
+                SELECT n.id, n.author_id, n.visibility, n.content, n.created_at,
+                       u.name as author_name, u.user_code as author_code, u.role as author_role
+                FROM record_notes n
+                JOIN users u ON n.author_id = u.id
+                WHERE n.record_type = 'lead' AND n.record_id = ${id}
+                  AND (n.visibility = 'global' OR n.author_id = ${user.id})
+                ORDER BY n.created_at DESC
+              `
+            : sql`
+                SELECT n.id, n.author_id, n.visibility, n.content, n.created_at,
+                       u.name as author_name, u.user_code as author_code, u.role as author_role
+                FROM record_notes n
+                JOIN users u ON n.author_id = u.id
+                WHERE n.record_type = 'lead' AND n.record_id = ${id}
+                  AND n.visibility = 'global'
+                ORDER BY n.created_at DESC
+              `;
 
-    // Fetch audit history for this lead (latest on top)
-    const auditLogs = await sql`
+    const auditLogsPromise = sql`
       SELECT id, actor_id, actor_name, action, metadata, created_at
       FROM audit_logs
       WHERE record_type = 'lead' AND record_id = ${id}
       ORDER BY created_at DESC
     `;
 
-    // Fetch contract and invoices (Admin and Business Relations only)
-    let contract = null;
-    let invoices: any[] = [];
+    const contractPromise = canSeeContracts
+      ? sql`
+          SELECT c.*, u.name as created_by_name, u.user_code as created_by_code
+          FROM lead_contracts c
+          LEFT JOIN users u ON c.created_by = u.id
+          WHERE c.lead_id = ${id}
+          LIMIT 1
+        `
+      : Promise.resolve([]);
 
-    if (user.role === 'admin' || user.role === 'business_relations') {
-      const contractRes = await sql`
-        SELECT c.*, u.name as created_by_name, u.user_code as created_by_code
-        FROM lead_contracts c
-        LEFT JOIN users u ON c.created_by = u.id
-        WHERE c.lead_id = ${id}
-        LIMIT 1
-      `;
-      if (contractRes.length > 0) {
-        contract = contractRes[0];
-        invoices = await sql`
-          SELECT *
-          FROM contract_invoices
-          WHERE contract_id = ${contract.id}
-          ORDER BY COALESCE(raise_date, due_date) ASC, created_at ASC
-        `;
-      }
-    }
+    const invoicesPromise = canSeeContracts
+      ? sql`
+          SELECT ci.*
+          FROM contract_invoices ci
+          JOIN lead_contracts lc ON ci.contract_id = lc.id
+          WHERE lc.lead_id = ${id}
+          ORDER BY COALESCE(ci.raise_date, ci.due_date) ASC, ci.created_at ASC
+        `
+      : Promise.resolve([]);
+
+    const [notes, auditLogs, contractRes, invoicesRaw] = await Promise.all([
+      notesPromise,
+      auditLogsPromise,
+      contractPromise,
+      invoicesPromise,
+    ]);
+
+    const contract = contractRes.length > 0 ? contractRes[0] : null;
+    const invoices = contract
+      ? invoicesRaw.filter((inv: any) => inv.contract_id === contract.id)
+      : [];
 
     return NextResponse.json({ lead, notes, audit_logs: auditLogs, contract, invoices });
   } catch (err: any) {
@@ -323,8 +327,16 @@ export async function PATCH(
     trackDiff('expected_start_date', expected_start_date, existing.expected_start_date);
     trackDiff('additional_details', additional_details, existing.additional_details);
 
-    // Clean phone number if updated
-    const cleanSpocPhone = spoc_phone ? String(spoc_phone).replace(/[^0-9]/g, '') : existing.spoc_phone;
+    // Clean phone numbers if updated (preserving optional leading "+")
+    const effectiveCountry = country !== undefined ? country : existing.country;
+    const cleanSpocPhone = spoc_phone ? sanitizeStoredPhone(spoc_phone) || existing.spoc_phone : existing.spoc_phone;
+    const cleanSpocDigits = String(cleanSpocPhone || '').replace(/[^0-9]/g, '');
+    if (spoc_phone !== undefined) {
+      const spocPhoneErr = validatePhoneNumber(cleanSpocPhone, effectiveCountry, 'SPOC Phone');
+      if (spocPhoneErr) {
+        return NextResponse.json({ error: spocPhoneErr }, { status: 400 });
+      }
+    }
 
     // Resolve Decision Maker details if same_as_spoc is true
     const resolvedDmSameAsSpoc = dm_same_as_spoc !== undefined ? Boolean(dm_same_as_spoc) : Boolean(existing.dm_same_as_spoc);
@@ -336,10 +348,26 @@ export async function PATCH(
       : (dm_role !== undefined ? dm_role : existing.dm_role);
     const finalDmPhone = resolvedDmSameAsSpoc
       ? cleanSpocPhone
-      : (dm_phone !== undefined ? String(dm_phone).replace(/[^0-9]/g, '') : existing.dm_phone);
+      : (dm_phone !== undefined ? (sanitizeStoredPhone(dm_phone) || null) : existing.dm_phone);
+    if (!resolvedDmSameAsSpoc && dm_phone !== undefined && finalDmPhone) {
+      const dmPhoneErr = validatePhoneNumber(finalDmPhone, effectiveCountry, 'DM Phone');
+      if (dmPhoneErr) {
+        return NextResponse.json({ error: dmPhoneErr }, { status: 400 });
+      }
+    }
     const finalDmEmail = resolvedDmSameAsSpoc
       ? (spoc_email !== undefined ? spoc_email : existing.spoc_email)
       : (dm_email !== undefined ? dm_email : existing.dm_email);
+    const finalAdditionalPhone =
+      additional_contact_phone !== undefined
+        ? (sanitizeStoredPhone(additional_contact_phone) || null)
+        : existing.additional_contact_phone;
+    if (additional_contact_phone !== undefined && finalAdditionalPhone) {
+      const addPhoneErr = validatePhoneNumber(finalAdditionalPhone, effectiveCountry, 'Additional Contact Phone');
+      if (addPhoneErr) {
+        return NextResponse.json({ error: addPhoneErr }, { status: 400 });
+      }
+    }
 
     // Normalize enum fields to match database check constraints
     const rawErp = current_erp !== undefined ? String(current_erp).toLowerCase().trim() : undefined;
@@ -353,7 +381,10 @@ export async function PATCH(
       const dupCheck = await sql`
         SELECT id, lead_code FROM leads
         WHERE id != ${id}
-          AND (spoc_phone = ${cleanSpocPhone} OR (spoc_email IS NOT NULL AND spoc_email != '' AND LOWER(spoc_email) = LOWER(${spoc_email ?? ''})))
+          AND (
+            (${cleanSpocDigits}::text != '' AND regexp_replace(spoc_phone, '[^0-9]', '', 'g') = ${cleanSpocDigits})
+            OR (spoc_email IS NOT NULL AND spoc_email != '' AND LOWER(spoc_email) = LOWER(${spoc_email ?? ''}))
+          )
         LIMIT 1
       `;
       if (dupCheck.length > 0) {
@@ -385,7 +416,7 @@ export async function PATCH(
         dm_email = COALESCE(${finalDmEmail ?? null}, dm_email),
         additional_contact_name = COALESCE(${additional_contact_name ?? null}, additional_contact_name),
         additional_contact_role = COALESCE(${additional_contact_role ?? null}, additional_contact_role),
-        additional_contact_phone = COALESCE(${additional_contact_phone ?? null}, additional_contact_phone),
+        additional_contact_phone = COALESCE(${finalAdditionalPhone ?? null}, additional_contact_phone),
         additional_contact_email = COALESCE(${additional_contact_email ?? null}, additional_contact_email),
         decision_flow = COALESCE(${decision_flow ?? null}, decision_flow),
         expected_start_date = COALESCE(${expected_start_date ?? null}, expected_start_date),

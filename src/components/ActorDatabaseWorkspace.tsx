@@ -75,6 +75,8 @@ interface ActorDatabaseWorkspaceProps {
   user: any;
   refreshTrigger?: number;
   onConvertToLead: (place: PlaceRecord) => void;
+  onOpenLead?: (leadId: string, leadCode?: string | null) => void;
+  onDatabaseUpdated?: () => void;
 }
 
 const PAGE_SIZE = 50;
@@ -111,13 +113,26 @@ function toLocalDateTimeInput(input?: string | null): string {
 
 type SubTabType = 'all' | 'new' | 'assigned';
 
-export default function ActorDatabaseWorkspace({ user, refreshTrigger = 0, onConvertToLead }: ActorDatabaseWorkspaceProps) {
+export default function ActorDatabaseWorkspace({ user, refreshTrigger = 0, onConvertToLead, onOpenLead, onDatabaseUpdated }: ActorDatabaseWorkspaceProps) {
   const [subTab, setSubTabState] = useState<SubTabType>('all');
   const [records, setRecords] = useState<PlaceRecord[]>([]);
   const [initialLoading, setInitialLoading] = useState(true);
   const [isFetching, setIsFetching] = useState(false);
   const [isLoadingMore, setIsLoadingMore] = useState(false);
   const hasLoadedOnceRef = useRef(false);
+  const fetchAbortRef = useRef<AbortController | null>(null);
+  const subTabCacheRef = useRef<
+    Map<
+      string,
+      {
+        records: PlaceRecord[];
+        pagination: { total: number; offset: number; limit: number; hasMore: boolean };
+        metrics: DatabaseMetrics;
+        cities: string[];
+        pendingRequest: any | null;
+      }
+    >
+  >(new Map());
   const [pagination, setPagination] = useState<{ total: number; offset: number; limit: number; hasMore: boolean }>({
     total: 0,
     offset: 0,
@@ -139,6 +154,7 @@ export default function ActorDatabaseWorkspace({ user, refreshTrigger = 0, onCon
   const [search, setSearch] = useState('');
   const [statusFilter, setStatusFilter] = useState('all');
   const [cityFilter, setCityFilter] = useState('all');
+  const prevSearchRef = useRef(search);
 
   // Updating / action feedback
   const [updatingId, setUpdatingId] = useState<string | null>(null);
@@ -209,11 +225,65 @@ export default function ActorDatabaseWorkspace({ user, refreshTrigger = 0, onCon
       const targetOffset = opts?.offset ?? 0;
       const append = Boolean(opts?.append);
       const silent = Boolean(opts?.silent);
+      const cacheKey = `${subTab}|${statusFilter}|${cityFilter}|${search.trim()}`;
+
+      if (!append) {
+        fetchAbortRef.current?.abort();
+      }
+      const controller = new AbortController();
+      if (!append) {
+        fetchAbortRef.current = controller;
+      }
+
+      if (silent) {
+        subTabCacheRef.current.clear();
+      }
+
+      // Serve cached subtab data immediately (or derive locally when all records are already loaded in memory)
+      let hadInstantHit = false;
+      if (!append && !silent) {
+        const cached = subTabCacheRef.current.get(cacheKey);
+        if (cached) {
+          setRecords(cached.records);
+          setPagination(cached.pagination);
+          setMetrics(cached.metrics);
+          setCities(cached.cities);
+          setPendingRequest(cached.pendingRequest);
+          setInitialLoading(false);
+          hadInstantHit = true;
+        } else if (cityFilter === 'all' && !search.trim()) {
+          const allFull = subTabCacheRef.current.get('all|all|all|');
+          if (allFull && !allFull.pagination.hasMore) {
+            const derived = allFull.records.filter((rec) => {
+              const norm = normalizeOutreachStatus(rec.status);
+              if (subTab === 'new' && norm !== 'new') return false;
+              if (subTab === 'assigned' && norm === 'new') return false;
+              if ((subTab === 'assigned' || subTab === 'all') && statusFilter !== 'all') {
+                if (statusFilter === 'demo_scheduled') {
+                  return (
+                    rec.status === 'converted_to_lead' &&
+                    ['scheduled', 'rescheduled', 'followup_scheduled'].includes((rec.converted_demo_status || '').toLowerCase())
+                  );
+                }
+                return norm === statusFilter;
+              }
+              return true;
+            });
+            setRecords(derived);
+            setPagination({ total: derived.length, offset: 0, limit: PAGE_SIZE, hasMore: false });
+            setMetrics(allFull.metrics);
+            setCities(allFull.cities);
+            setPendingRequest(allFull.pendingRequest);
+            setInitialLoading(false);
+            hadInstantHit = true;
+          }
+        }
+      }
 
       try {
         if (append) {
           setIsLoadingMore(true);
-        } else if (silent || hasLoadedOnceRef.current) {
+        } else if (hadInstantHit || silent || hasLoadedOnceRef.current) {
           setIsFetching(true);
         } else {
           setInitialLoading(true);
@@ -229,49 +299,78 @@ export default function ActorDatabaseWorkspace({ user, refreshTrigger = 0, onCon
           params.append('status', statusFilter);
         }
 
-        const res = await fetch(`/api/database?${params.toString()}`);
+        const res = await fetch(`/api/database?${params.toString()}`, { signal: controller.signal });
         if (!res.ok) throw new Error('Failed to load places data');
         const data = await res.json();
+        if (controller.signal.aborted) return;
 
         const fetched: PlaceRecord[] = data.records || [];
+        let mergedRecords: PlaceRecord[] = fetched;
         setRecords((prev) => {
           if (!append) return fetched;
           const seen = new Set(prev.map((p) => p.id));
-          return [...prev, ...fetched.filter((p) => !seen.has(p.id))];
+          mergedRecords = [...prev, ...fetched.filter((p) => !seen.has(p.id))];
+          return mergedRecords;
         });
 
-        if (data.pagination) {
-          setPagination(data.pagination);
-        } else {
-          setPagination({ total: fetched.length, offset: targetOffset, limit: PAGE_SIZE, hasMore: false });
-        }
+        const nextPagination = data.pagination
+          ? data.pagination
+          : { total: fetched.length, offset: targetOffset, limit: PAGE_SIZE, hasMore: false };
+        const nextMetrics = data.metrics || metrics;
+        const nextPending = data.pendingRequest || null;
+        const nextCities = data.cities || [];
+
+        setPagination(nextPagination);
         if (data.metrics) setMetrics(data.metrics);
-        setPendingRequest(data.pendingRequest || null);
-        setCities(data.cities || []);
+        setPendingRequest(nextPending);
+        setCities(nextCities);
         hasLoadedOnceRef.current = true;
+
+        if (!append) {
+          if (subTabCacheRef.current.size >= 20) {
+            const oldestKey = subTabCacheRef.current.keys().next().value;
+            if (oldestKey) subTabCacheRef.current.delete(oldestKey);
+          }
+          subTabCacheRef.current.set(cacheKey, {
+            records: mergedRecords,
+            pagination: nextPagination,
+            metrics: nextMetrics,
+            cities: nextCities,
+            pendingRequest: nextPending,
+          });
+        }
 
         if (!append && typeof window !== 'undefined' && !sessionStorage.getItem('actor_db_subtab')) {
           if (subTab === 'new' && data.metrics?.unworked_count === 0 && data.metrics?.total_assigned > 0) {
             setSubTab('all');
           }
         }
-      } catch (err) {
+      } catch (err: any) {
+        if (err?.name === 'AbortError') return;
         console.error(err);
       } finally {
-        setInitialLoading(false);
-        setIsFetching(false);
-        setIsLoadingMore(false);
+        if (append || (fetchAbortRef.current === controller && !controller.signal.aborted)) {
+          setInitialLoading(false);
+          setIsFetching(false);
+          setIsLoadingMore(false);
+        }
       }
     },
     [subTab, search, statusFilter, cityFilter]
   );
 
   useEffect(() => {
-    const timer = setTimeout(() => {
-      fetchDatabasePlaces({ offset: 0, append: false });
-    }, 180);
-    return () => clearTimeout(timer);
-  }, [fetchDatabasePlaces]);
+    const searchChanged = prevSearchRef.current !== search;
+    prevSearchRef.current = search;
+
+    if (searchChanged) {
+      const timer = setTimeout(() => {
+        fetchDatabasePlaces({ offset: 0, append: false });
+      }, 180);
+      return () => clearTimeout(timer);
+    }
+    fetchDatabasePlaces({ offset: 0, append: false });
+  }, [fetchDatabasePlaces, search]);
 
   useEffect(() => {
     if (refreshTrigger > 0) {
@@ -304,6 +403,8 @@ export default function ActorDatabaseWorkspace({ user, refreshTrigger = 0, onCon
    * so the list never flashes "Loading..." on status changes or note additions.
    */
   const applyPlaceUpdateInState = (updatedPlace: PlaceRecord, updatedMetrics?: DatabaseMetrics) => {
+    subTabCacheRef.current.clear();
+    onDatabaseUpdated?.();
     if (updatedMetrics) {
       setMetrics(updatedMetrics);
     }
@@ -1003,6 +1104,28 @@ export default function ActorDatabaseWorkspace({ user, refreshTrigger = 0, onCon
                       >
                         <span>🎯</span>
                         <span>Convert to Lead ↗</span>
+                      </button>
+                    ) : onOpenLead && place.converted_lead_id ? (
+                      <button
+                        type="button"
+                        onClick={() => onOpenLead(place.converted_lead_id!, place.converted_lead_code)}
+                        title="Open this lead in My Generated Leads"
+                        style={{
+                          padding: '6px 12px',
+                          borderRadius: 'var(--radius-sm)',
+                          fontSize: '0.8rem',
+                          fontWeight: 700,
+                          background: 'rgba(16, 185, 129, 0.15)',
+                          color: '#34d399',
+                          border: '1px solid rgba(16, 185, 129, 0.38)',
+                          display: 'inline-flex',
+                          alignItems: 'center',
+                          gap: '6px',
+                          cursor: 'pointer',
+                        }}
+                      >
+                        <span>✅ Lead: {place.converted_lead_code || 'Converted'}</span>
+                        <span style={{ fontSize: '0.75rem', textDecoration: 'underline' }}>View ↗</span>
                       </button>
                     ) : (
                       <span
@@ -1754,9 +1877,36 @@ export default function ActorDatabaseWorkspace({ user, refreshTrigger = 0, onCon
                 <div style={{ display: 'flex', gap: '10px', alignItems: 'center', flexWrap: 'wrap', paddingTop: '8px', borderTop: '1px solid var(--border-subtle)' }}>
                   <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flex: '1 1 auto', minWidth: 0 }}>
                     {inspectedPlace.status === 'converted_to_lead' || inspectedPlace.converted_lead_id ? (
-                      <span style={{ fontSize: '0.8rem', fontWeight: 700, color: '#34d399' }}>
-                        🎯 Converted ({inspectedPlace.converted_lead_code || 'Lead'})
-                      </span>
+                      onOpenLead && inspectedPlace.converted_lead_id ? (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            const targetId = inspectedPlace.converted_lead_id!;
+                            const targetCode = inspectedPlace.converted_lead_code;
+                            setInspectedPlace(null);
+                            onOpenLead(targetId, targetCode);
+                          }}
+                          style={{
+                            padding: '6px 12px',
+                            borderRadius: '6px',
+                            fontSize: '0.8rem',
+                            fontWeight: 700,
+                            background: 'rgba(16, 185, 129, 0.16)',
+                            border: '1px solid rgba(16, 185, 129, 0.4)',
+                            color: '#34d399',
+                            cursor: 'pointer',
+                            display: 'inline-flex',
+                            alignItems: 'center',
+                            gap: '6px',
+                          }}
+                        >
+                          <span>🎯 View {inspectedPlace.converted_lead_code || 'Lead'} in Leads List ↗</span>
+                        </button>
+                      ) : (
+                        <span style={{ fontSize: '0.8rem', fontWeight: 700, color: '#34d399' }}>
+                          🎯 Converted ({inspectedPlace.converted_lead_code || 'Lead'})
+                        </span>
+                      )
                     ) : (
                       <select
                         aria-label="Outreach Status"
