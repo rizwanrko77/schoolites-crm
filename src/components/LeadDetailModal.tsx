@@ -613,8 +613,9 @@ export default function LeadDetailModal({
 
   const handleOpenDemoModal = (action: 'complete' | 'reschedule' | 'cancel') => {
     setDemoActionForm({
-      date: toSlotDateKey(lead?.preferred_slot_date) || '',
-      time: lead?.preferred_slot_time || '',
+      // Do not prefill date/time on reschedule or follow-up; preserve last Meet URL as replaceable default.
+      date: '',
+      time: '',
       mode: lead?.preferred_slot_mode || 'Virtual Meet',
       meet_url: lead?.demo_meet_url || '',
       reason: '',
@@ -2485,7 +2486,7 @@ export default function LeadDetailModal({
                           setDemoActionForm({
                             ...demoActionForm,
                             mode: e.target.value,
-                            meet_url: e.target.value === 'Virtual Meet' ? demoActionForm.meet_url : '',
+                            meet_url: e.target.value === 'Virtual Meet' ? (demoActionForm.meet_url || lead?.demo_meet_url || '') : '',
                           })
                         }
                         className="input-field"
@@ -2501,9 +2502,28 @@ export default function LeadDetailModal({
 
                     {demoActionForm.mode === 'Virtual Meet' && (
                       <div>
-                        <label style={{ display: 'block', fontSize: '0.78rem', fontWeight: 600, color: 'var(--text-muted)', marginBottom: '4px' }}>
-                          Demo Meeting URL <span style={{ color: '#ef4444' }}>*</span>
-                        </label>
+                        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '4px' }}>
+                          <label style={{ fontSize: '0.78rem', fontWeight: 600, color: 'var(--text-muted)' }}>
+                            Demo Meeting URL <span style={{ color: '#ef4444' }}>*</span>
+                          </label>
+                          {demoActionForm.meet_url && (
+                            <button
+                              type="button"
+                              onClick={() => setDemoActionForm({ ...demoActionForm, meet_url: '' })}
+                              style={{
+                                background: 'none',
+                                border: 'none',
+                                color: '#38bdf8',
+                                fontSize: '0.74rem',
+                                fontWeight: 600,
+                                cursor: 'pointer',
+                                padding: 0,
+                              }}
+                            >
+                              Clear URL
+                            </button>
+                          )}
+                        </div>
                         <input
                           type="url"
                           required
@@ -2513,6 +2533,11 @@ export default function LeadDetailModal({
                           className="input-field"
                           style={{ background: '#0f172a' }}
                         />
+                        {lead?.demo_meet_url && demoActionForm.meet_url === lead.demo_meet_url && (
+                          <div style={{ fontSize: '0.72rem', color: 'var(--text-muted)', marginTop: '4px' }}>
+                            Pre-filled from previous demo — replace with a new link if needed.
+                          </div>
+                        )}
                       </div>
                     )}
                   </>

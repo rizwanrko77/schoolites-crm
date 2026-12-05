@@ -4,6 +4,7 @@ import React, { useState, useEffect, useRef } from 'react';
 import Link from 'next/link';
 import { COUNTRY_DATA, Country, DEFAULT_COUNTRY } from '@/lib/countries';
 import { getDemoStatusMeta, resolveEffectiveDemoStatus } from '@/lib/leadStatuses';
+import { formatCompactDateTimeIST } from '@/lib/slotFormat';
 
 interface PlaceRecord {
   id: string;
@@ -130,6 +131,7 @@ export default function AdminDatabasePage() {
   const [selectedCity, setSelectedCity] = useState('all');
   const [selectedStatus, setSelectedStatus] = useState('all');
   const [selectedUser, setSelectedUser] = useState('all');
+  const [sortBy, setSortBy] = useState('fresh_first');
   const [page, setPage] = useState(1);
   const [pagination, setPagination] = useState({ total: 0, totalPages: 1, limit: 50 });
 
@@ -206,7 +208,7 @@ export default function AdminDatabasePage() {
       placesTabCacheRef.current.clear();
     }
 
-    const cacheKey = `${activeTab}|${search.trim()}|${selectedCity}|${selectedStatus}|${selectedUser}|${page}`;
+    const cacheKey = `${activeTab}|${search.trim()}|${selectedCity}|${selectedStatus}|${selectedUser}|${sortBy}|${page}`;
     const cached = !clearCache ? placesTabCacheRef.current.get(cacheKey) : undefined;
 
     if (cached) {
@@ -227,6 +229,7 @@ export default function AdminDatabasePage() {
       if (search.trim()) params.append('search', search.trim());
       if (selectedCity !== 'all') params.append('city', selectedCity);
       if (selectedUser !== 'all') params.append('assigned_to', selectedUser);
+      params.append('sort', sortBy);
       params.append('page', String(page));
       params.append('limit', '50');
 
@@ -347,7 +350,7 @@ export default function AdminDatabasePage() {
       return () => clearTimeout(timer);
     }
     run();
-  }, [search, selectedCity, selectedStatus, selectedUser, page, activeTab]);
+  }, [search, selectedCity, selectedStatus, selectedUser, sortBy, page, activeTab]);
 
   // Load place details for Drawer (seed from loaded table row for instant preview while audit history fetches)
   const openDrawer = async (placeId: string) => {
@@ -1214,13 +1217,34 @@ export default function AdminDatabasePage() {
                 </div>
               )}
 
-              {(search || selectedCity !== 'all' || selectedStatus !== 'all' || selectedUser !== 'all') && (
+              <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
+                <label style={{ fontSize: '0.74rem', color: 'var(--text-muted)', textTransform: 'uppercase', fontWeight: 600 }}>Sort:</label>
+                <select
+                  value={sortBy}
+                  onChange={(e) => {
+                    setSortBy(e.target.value);
+                    setPage(1);
+                  }}
+                  className="input-field"
+                  style={{ padding: '7px 10px', fontSize: '0.82rem', background: '#0f172a', color: '#ffffff' }}
+                >
+                  <option value="fresh_first">Default (Fresh First)</option>
+                  <option value="updated_desc">Recently Updated</option>
+                  <option value="updated_asc">Least Recently Worked</option>
+                  <option value="assigned_desc">Newly Assigned</option>
+                  <option value="assigned_asc">Oldest Assigned</option>
+                  <option value="name_asc">School Name (A–Z)</option>
+                </select>
+              </div>
+
+              {(search || selectedCity !== 'all' || selectedStatus !== 'all' || selectedUser !== 'all' || sortBy !== 'fresh_first') && (
                 <button
                   onClick={() => {
                     setSearch('');
                     setSelectedCity('all');
                     setSelectedStatus('all');
                     setSelectedUser('all');
+                    setSortBy('fresh_first');
                     setPage(1);
                   }}
                   className="btn-secondary"
@@ -1389,7 +1413,10 @@ export default function AdminDatabasePage() {
                                 </span>
                                 <div>
                                   <div style={{ fontWeight: 600, fontSize: '0.82rem' }}>{p.assigned_user_name}</div>
-                                  <span style={{ fontSize: '0.7rem', color: 'var(--text-muted)' }}>{p.assigned_user_code}</span>
+                                  <span style={{ fontSize: '0.7rem', color: 'var(--text-muted)' }}>
+                                    {p.assigned_user_code}
+                                    {p.assigned_at ? ` • ${formatCompactDateTimeIST(p.assigned_at).split(' • ')[0]}` : ''}
+                                  </span>
                                 </div>
                               </div>
                             ) : (
@@ -1402,14 +1429,19 @@ export default function AdminDatabasePage() {
                           <td className="enterprise-td">
                             {p.callback_at ? (
                               <div style={{ color: '#818cf8', fontWeight: 600, fontSize: '0.8rem' }}>
-                                📅 {new Date(p.callback_at).toLocaleDateString('en-IN', { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' })}
+                                📅 {formatCompactDateTimeIST(p.callback_at)}
                               </div>
                             ) : (p.status !== 'fresh' && p.status !== 'unassigned' && p.status !== 'new' && p.last_contacted_at) ? (
                               <div style={{ fontSize: '0.78rem', color: 'var(--text-secondary)' }}>
-                                Last call: {new Date(p.last_contacted_at).toLocaleDateString('en-IN', { day: 'numeric', month: 'short' })}
+                                Last call: {formatCompactDateTimeIST(p.last_contacted_at)}
                               </div>
                             ) : (
                               <span style={{ color: 'var(--text-muted)', fontSize: '0.78rem' }}>Not contacted</span>
+                            )}
+                            {p.updated_at && (
+                              <div style={{ fontSize: '0.71rem', color: 'var(--text-muted)', marginTop: '2px' }}>
+                                Updated: {formatCompactDateTimeIST(p.updated_at)}
+                              </div>
                             )}
                           </td>
 

@@ -3,6 +3,7 @@
 import React, { useState, useEffect, useMemo } from 'react';
 import Link from 'next/link';
 import { getStatusMeta } from '@/lib/leadStatuses';
+import { matchesSearchQuery } from '@/lib/searchMatch';
 
 interface AdminEnquiry {
   id: string;
@@ -125,18 +126,12 @@ export default function AdminEnquiriesPage() {
       }
       if (!matchStatus || !matchLeadStage) return false;
 
-      const q = search.toLowerCase().trim();
-      if (!q) return true;
-
-      const matchCode = e.enquiry_code.toLowerCase().includes(q);
-      const matchInst = (e.institute_name || '').toLowerCase().includes(q) || (e.institute_type || '').toLowerCase().includes(q);
-      const matchCity = (e.city || '').toLowerCase().includes(q);
-      const matchSpoc = e.spoc_name.toLowerCase().includes(q);
-      const matchPromoter = (e.promoter_name || '').toLowerCase().includes(q) || (e.promoter_code || '').toLowerCase().includes(q);
-      const matchOwner = (e.owner_name || '').toLowerCase().includes(q) || (e.owner_code || '').toLowerCase().includes(q);
-      const matchLeadCode = (e.lead_code || '').toLowerCase().includes(q);
-
-      return matchCode || matchInst || matchCity || matchSpoc || matchPromoter || matchOwner || matchLeadCode;
+      if (!search.trim()) return true;
+      return matchesSearchQuery(
+        search,
+        [e.enquiry_code, e.institute_name, e.institute_type, e.city, e.spoc_name, e.promoter_name, e.promoter_code, e.owner_name, e.owner_code, e.lead_code],
+        [e.phone]
+      );
     });
   }, [enquiries, statusFilter, leadStageFilter, search]);
 

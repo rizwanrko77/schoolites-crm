@@ -4,6 +4,8 @@ import React, { useState, useEffect, useMemo, use } from 'react';
 import Link from 'next/link';
 import { useRouter } from 'next/navigation';
 import { getStatusMeta } from '@/lib/leadStatuses';
+import { getTodayBoundsIST } from '@/lib/slotFormat';
+import { matchesSearchQuery } from '@/lib/searchMatch';
 
 interface UserProfile {
   id: string;
@@ -148,11 +150,17 @@ export interface DatabasePlaceHistoryItem {
   business_city?: string;
   business_area?: string;
   elapsed_seconds?: number | null;
+  activity_type?: 'new_outreach' | 'db_followup';
 }
 
 export interface DatabaseMetrics {
   hasAccess: boolean;
   todayChangesCount: number;
+  workedTodayUnique?: number;
+  newLeadsWorkedToday?: number;
+  dbFollowupsWorkedToday?: number;
+  crmFollowupsTodayUnique?: number;
+  crmActionsTodayCount?: number;
   todayStatusBreakdown: Record<string, number>;
   averagePacingMinutes: number | null;
   activeWorkingMinutes: number;
@@ -400,38 +408,30 @@ export default function UserPerformancePage({ params }: { params: Promise<{ id: 
     const itemTime = new Date(dateStr).getTime();
     if (isNaN(itemTime)) return false;
 
-    const now = new Date();
+    const { dateKey, startMs: todayStart, endMs: todayEnd } = getTodayBoundsIST();
 
     if (filter === 'today') {
-      const todayStart = new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime();
-      const todayEnd = new Date(now.getFullYear(), now.getMonth(), now.getDate(), 23, 59, 59, 999).getTime();
       return itemTime >= todayStart && itemTime <= todayEnd;
     }
 
     if (filter === '7days') {
-      const sevenDaysStart = new Date(now.getFullYear(), now.getMonth(), now.getDate() - 6).getTime(); // 7 days inclusive
+      const sevenDaysStart = todayStart - 6 * 24 * 60 * 60 * 1000;
       return itemTime >= sevenDaysStart;
     }
 
     if (filter === 'month') {
-      const startOfMonth = new Date(now.getFullYear(), now.getMonth(), 1).getTime();
+      const startOfMonth = new Date(`${dateKey.slice(0, 7)}-01T00:00:00+05:30`).getTime();
       return itemTime >= startOfMonth;
     }
 
     if (filter === 'custom') {
       if (customStart) {
-        const [y, m, d] = customStart.split('-').map(Number);
-        if (!isNaN(y) && !isNaN(m) && !isNaN(d)) {
-          const s = new Date(y, m - 1, d, 0, 0, 0, 0);
-          if (itemTime < s.getTime()) return false;
-        }
+        const sMs = new Date(`${customStart}T00:00:00+05:30`).getTime();
+        if (!isNaN(sMs) && itemTime < sMs) return false;
       }
       if (customEnd) {
-        const [y, m, d] = customEnd.split('-').map(Number);
-        if (!isNaN(y) && !isNaN(m) && !isNaN(d)) {
-          const e = new Date(y, m - 1, d, 23, 59, 59, 999);
-          if (itemTime > e.getTime()) return false;
-        }
+        const eMs = new Date(`${customEnd}T23:59:59.999+05:30`).getTime();
+        if (!isNaN(eMs) && itemTime > eMs) return false;
       }
       return true;
     }
@@ -444,9 +444,7 @@ export default function UserPerformancePage({ params }: { params: Promise<{ id: 
     let interested = 0;
     let converted = 0;
     let workedToday = 0;
-    const todayStart = new Date();
-    todayStart.setHours(0, 0, 0, 0);
-    const todayStartTime = todayStart.getTime();
+    const { startMs: todayStartTime } = getTodayBoundsIST();
 
     assignedBusinesses.forEach((b) => {
       const st = (b.status || '').toLowerCase();
@@ -497,9 +495,7 @@ export default function UserPerformancePage({ params }: { params: Promise<{ id: 
     let notRelevantCount = 0;
     let freshCount = 0;
 
-    const todayStart = new Date();
-    todayStart.setHours(0, 0, 0, 0);
-    const todayStartTime = todayStart.getTime();
+    const { startMs: todayStartTime } = getTodayBoundsIST();
 
     dateScopedBusinesses.forEach((b) => {
       const st = (b.status || '').toLowerCase();
@@ -564,14 +560,15 @@ export default function UserPerformancePage({ params }: { params: Promise<{ id: 
     return dateScopedBusinesses.filter((item) => {
       // 1. Search Query
       if (dbSearchQuery.trim()) {
-        const q = dbSearchQuery.toLowerCase();
-        const matchName = item.name?.toLowerCase().includes(q);
-        const matchCity = item.city?.toLowerCase().includes(q);
-        const matchArea = item.area?.toLowerCase().includes(q);
-        const matchPhone = item.primary_phone?.toLowerCase().includes(q) || item.alternative_phone?.toLowerCase().includes(q);
-        const matchNotes = item.notes?.toLowerCase().includes(q);
-        const matchLead = item.converted_lead_code?.toLowerCase().includes(q);
-        if (!matchName && !matchCity && !matchArea && !matchPhone && !matchNotes && !matchLead) return false;
+        if (
+          !matchesSearchQuery(
+            dbSearchQuery,
+            [item.name, item.city, item.area, item.notes, item.converted_lead_code],
+            [item.primary_phone, item.alternative_phone]
+          )
+        ) {
+          return false;
+        }
       }
 
       // 2. Status Filter
@@ -974,12 +971,33 @@ export default function UserPerformancePage({ params }: { params: Promise<{ id: 
             <div style={{ fontSize: '1.8rem', fontWeight: 800, color: '#38bdf8' }}>
               {dbAssignedStats.total}
             </div>
-            <div style={{ fontSize: '0.75rem', color: 'var(--text-muted)', marginTop: '4px' }}>
-              <span style={{ color: '#34d399', fontWeight: 600 }}>{dbAssignedStats.workedToday} Worked Today</span>
-              {databaseMetrics?.todayChangesCount ? (
-                <span style={{ opacity: 0.85 }}> ({databaseMetrics.todayChangesCount} actions)</span>
-              ) : null}{' '}
-              • {dbAssignedStats.callbackCount} Callbacks
+            <div style={{ fontSize: '0.75rem', color: 'var(--text-muted)', marginTop: '4px', display: 'flex', flexDirection: 'column', gap: '2px' }}>
+              <div>
+                <span style={{ color: '#34d399', fontWeight: 700 }}>
+                  {Math.max(databaseMetrics?.workedTodayUnique || 0, dbAssignedStats.workedToday)} Worked Today
+                </span>
+                {databaseMetrics?.todayChangesCount ? (
+                  <span style={{ opacity: 0.85 }}> ({databaseMetrics.todayChangesCount} updates)</span>
+                ) : null}{' '}
+                • {dbAssignedStats.callbackCount} Callbacks
+              </div>
+              <div style={{ fontSize: '0.71rem', display: 'flex', gap: '6px', flexWrap: 'wrap' }}>
+                <span style={{ color: '#38bdf8', fontWeight: 600 }}>
+                  🆕 {databaseMetrics?.newLeadsWorkedToday || 0} New
+                </span>
+                <span>•</span>
+                <span style={{ color: '#c084fc', fontWeight: 600 }}>
+                  🔁 {databaseMetrics?.dbFollowupsWorkedToday || 0} DB Follow-ups
+                </span>
+                {(databaseMetrics?.crmActionsTodayCount || 0) > 0 && (
+                  <>
+                    <span>•</span>
+                    <span style={{ color: '#34d399', fontWeight: 600 }}>
+                      🎯 {databaseMetrics?.crmFollowupsTodayUnique || 0} CRM ({databaseMetrics?.crmActionsTodayCount} updates)
+                    </span>
+                  </>
+                )}
+              </div>
             </div>
           </div>
         )}
@@ -1131,11 +1149,22 @@ export default function UserPerformancePage({ params }: { params: Promise<{ id: 
 
               {/* Status Outcome Distribution */}
               <div style={{ background: 'rgba(255, 255, 255, 0.02)', padding: '18px', borderRadius: 'var(--radius-md)', border: '1px solid var(--border-subtle)' }}>
-                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '12px' }}>
+                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '12px', flexWrap: 'wrap', gap: '8px' }}>
                   <div style={{ fontSize: '0.88rem', fontWeight: 700, color: '#ffffff' }}>Today's Status Outcome Distribution</div>
-                  <span style={{ fontSize: '0.76rem', color: 'var(--text-muted)' }}>
-                    Total: <strong>{databaseMetrics?.todayChangesCount || 0} transitions</strong>
-                  </span>
+                  <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap', fontSize: '0.75rem' }}>
+                    <span style={{ padding: '2px 8px', borderRadius: '9999px', background: 'rgba(56, 189, 248, 0.14)', color: '#38bdf8', border: '1px solid rgba(56, 189, 248, 0.3)', fontWeight: 700 }}>
+                      🆕 New Leads: {databaseMetrics?.newLeadsWorkedToday || 0}
+                    </span>
+                    <span style={{ padding: '2px 8px', borderRadius: '9999px', background: 'rgba(192, 132, 252, 0.14)', color: '#c084fc', border: '1px solid rgba(192, 132, 252, 0.3)', fontWeight: 700 }}>
+                      🔁 DB Follow-ups: {databaseMetrics?.dbFollowupsWorkedToday || 0}
+                    </span>
+                    <span style={{ padding: '2px 8px', borderRadius: '9999px', background: 'rgba(16, 185, 129, 0.14)', color: '#34d399', border: '1px solid rgba(16, 185, 129, 0.3)', fontWeight: 700 }}>
+                      🎯 CRM / Demo Follow-ups: {databaseMetrics?.crmFollowupsTodayUnique || 0} ({databaseMetrics?.crmActionsTodayCount || 0} actions)
+                    </span>
+                    <span style={{ color: 'var(--text-muted)' }}>
+                      Total: <strong>{databaseMetrics?.todayChangesCount || 0} transitions</strong>
+                    </span>
+                  </div>
                 </div>
 
                 {/* Progress Distribution Bar */}
@@ -1226,15 +1255,25 @@ export default function UserPerformancePage({ params }: { params: Promise<{ id: 
 
             <div className="glass-panel" style={{ padding: '16px 18px', borderLeft: '3px solid #10b981' }}>
               <div style={{ fontSize: '0.72rem', fontWeight: 600, color: '#34d399', textTransform: 'uppercase' }}>
-                Worked / Contacted Today
+                Worked / Contacted Today (IST)
               </div>
               <div style={{ fontSize: '1.6rem', fontWeight: 800, color: '#34d399', marginTop: '6px' }}>
-                {overallDbStats.workedToday}
+                {Math.max(databaseMetrics?.workedTodayUnique || 0, overallDbStats.workedToday)}
               </div>
-              <div style={{ fontSize: '0.72rem', color: 'var(--text-secondary)', marginTop: '2px' }}>
-                {databaseMetrics?.todayChangesCount
-                  ? `${overallDbStats.workedToday} unique places (${databaseMetrics.todayChangesCount} total actions logged today)`
-                  : 'Updated since 00:00 IST'}
+              <div style={{ fontSize: '0.72rem', color: 'var(--text-secondary)', marginTop: '2px', display: 'flex', flexDirection: 'column', gap: '2px' }}>
+                <div>
+                  <span style={{ color: '#38bdf8', fontWeight: 600 }}>🆕 {databaseMetrics?.newLeadsWorkedToday || 0} New</span>
+                  {' • '}
+                  <span style={{ color: '#c084fc', fontWeight: 600 }}>🔁 {databaseMetrics?.dbFollowupsWorkedToday || 0} DB Follow-ups</span>
+                </div>
+                <div>
+                  {databaseMetrics?.todayChangesCount
+                    ? `${databaseMetrics.todayChangesCount} DB updates`
+                    : '0 DB updates'}
+                  {(databaseMetrics?.crmActionsTodayCount || 0) > 0
+                    ? ` • 🎯 ${databaseMetrics?.crmFollowupsTodayUnique || 0} CRM (${databaseMetrics?.crmActionsTodayCount} updates)`
+                    : ' today'}
+                </div>
               </div>
             </div>
 
@@ -1854,8 +1893,19 @@ export default function UserPerformancePage({ params }: { params: Promise<{ id: 
                             </td>
 
                             <td style={{ padding: '14px 18px' }}>
-                              <div style={{ fontWeight: 600, color: '#ffffff' }}>
-                                {log.business_name || 'Institution'}
+                              <div style={{ display: 'flex', alignItems: 'center', gap: '6px', flexWrap: 'wrap' }}>
+                                <span style={{ fontWeight: 600, color: '#ffffff' }}>
+                                  {log.business_name || 'Institution'}
+                                </span>
+                                {log.activity_type === 'new_outreach' ? (
+                                  <span style={{ padding: '1px 6px', borderRadius: '4px', fontSize: '0.68rem', fontWeight: 700, background: 'rgba(56, 189, 248, 0.14)', color: '#38bdf8', border: '1px solid rgba(56, 189, 248, 0.3)' }}>
+                                    🆕 New
+                                  </span>
+                                ) : (
+                                  <span style={{ padding: '1px 6px', borderRadius: '4px', fontSize: '0.68rem', fontWeight: 700, background: 'rgba(192, 132, 252, 0.14)', color: '#c084fc', border: '1px solid rgba(192, 132, 252, 0.3)' }}>
+                                    🔁 Follow-up
+                                  </span>
+                                )}
                               </div>
                               <div style={{ fontSize: '0.76rem', color: 'var(--text-muted)', marginTop: '2px' }}>
                                 {log.business_area ? `${log.business_area}, ` : ''}{log.business_city || ''}

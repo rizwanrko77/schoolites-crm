@@ -1,6 +1,8 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { getSessionUser } from '@/lib/auth';
 import { sql } from '@/lib/db';
+import { getTodayMidnightISTIso } from '@/lib/slotFormat';
+import { classifyDbOutreachSplit } from '@/lib/searchMatch';
 
 export async function GET(
   req: NextRequest,
@@ -188,30 +190,42 @@ export async function GET(
     let assignedBusinesses: any[] = [];
 
     if (isDbActor) {
-      // Calculate start of today in Indian Standard Time (UTC+05:30)
-      const now = new Date();
-      const istOffsetMs = 5.5 * 60 * 60 * 1000;
-      const istDate = new Date(now.getTime() + istOffsetMs);
-      const yyyy = istDate.getUTCFullYear();
-      const mm = String(istDate.getUTCMonth() + 1).padStart(2, '0');
-      const dd = String(istDate.getUTCDate()).padStart(2, '0');
-      const todayMidnightIST = `${yyyy}-${mm}-${dd}T00:00:00+05:30`;
+      const todayMidnightIST = getTodayMidnightISTIso();
 
-      // A. Query today's status change actions by this actor (ordered chronologically for accurate pacing)
-      const todayLogs = await sql`
-        SELECT h.id, h.place_id, h.business_id, h.action, h.old_status, h.new_status, h.notes, h.metadata, h.created_at,
-               b.name as business_name, b.city as business_city, b.area as business_area
-        FROM db_place_history h
-        LEFT JOIN db_businesses b ON h.place_id = b.place_id
-        WHERE h.actor_id = ${userId}
-          AND h.created_at >= ${todayMidnightIST}::timestamptz
-        ORDER BY h.created_at ASC
-      `;
+      // A. Query today's status change actions by this actor + today's CRM lead/demo follow-ups concurrently
+      const [todayLogs, crmActivityRows] = await Promise.all([
+        sql`
+          SELECT h.id, h.place_id, h.business_id, h.action, h.old_status, h.new_status, h.notes, h.metadata, h.created_at,
+                 b.name as business_name, b.city as business_city, b.area as business_area
+          FROM db_place_history h
+          LEFT JOIN db_businesses b ON h.place_id = b.place_id
+          WHERE h.actor_id = ${userId}
+            AND h.created_at >= ${todayMidnightIST}::timestamptz
+          ORDER BY h.created_at ASC
+        `,
+        sql`
+          SELECT record_type, record_id, action
+          FROM audit_logs
+          WHERE actor_id = ${userId}
+            AND record_type IN ('lead', 'enquiry')
+            AND action NOT IN ('lead_created', 'enquiry_created')
+            AND created_at >= ${todayMidnightIST}::timestamptz
+          UNION ALL
+          SELECT record_type, record_id, 'note_added' as action
+          FROM record_notes
+          WHERE author_id = ${userId}
+            AND record_type = 'lead'
+            AND created_at >= ${todayMidnightIST}::timestamptz
+        `,
+      ]);
 
-      // Compute dialing pace & consecutive time differences
+      // Compute dialing pace & consecutive time differences + classify New Outreach vs Follow-ups
+      const split = classifyDbOutreachSplit(todayLogs);
       let prevTime: number | null = null;
       let prevPlaceId: string | null = null;
-      const enrichedLogs = todayLogs.map((log: any) => {
+      const enrichedLogs = split.annotated
+        .filter((log: any) => log.is_outreach)
+        .map((log: any) => {
         const curTime = new Date(log.created_at).getTime();
         let elapsedSeconds: number | null = null;
         if (prevTime !== null) {
@@ -240,12 +254,14 @@ export async function GET(
           business_city: log.business_city,
           business_area: log.business_area,
           elapsed_seconds: elapsedSeconds,
+          activity_type: log.activity_type,
         };
       });
 
       // Breakdown of status transitions today
       const todayStatusBreakdown: Record<string, number> = {};
       enrichedLogs.forEach((log: any) => {
+        if (log.action === 'assigned' || log.action === 'bulk_assigned') return;
         let st = (log.new_status || log.action || 'updated').toLowerCase();
         if (st === 'contact_later') st = 'callback';
         // If note was added without changing status from new/fresh/assigned, categorize as note_added rather than fresh/assigned
@@ -267,9 +283,16 @@ export async function GET(
         ? Math.round(validPacingSecs.reduce((a: number, b: number) => a + b, 0) / 60)
         : 0;
 
+      const uniqueCrmRecordsToday = new Set(crmActivityRows.map((r: any) => `${r.record_type}:${r.record_id}`));
+
       databaseMetrics = {
         hasAccess: Boolean(user.has_database_access),
-        todayChangesCount: enrichedLogs.length,
+        todayChangesCount: split.outreachActionsCount,
+        workedTodayUnique: split.workedTodayUnique,
+        newLeadsWorkedToday: split.newLeadsWorkedToday,
+        dbFollowupsWorkedToday: split.dbFollowupsWorkedToday,
+        crmFollowupsTodayUnique: uniqueCrmRecordsToday.size,
+        crmActionsTodayCount: crmActivityRows.length,
         todayStatusBreakdown,
         averagePacingMinutes,
         activeWorkingMinutes,

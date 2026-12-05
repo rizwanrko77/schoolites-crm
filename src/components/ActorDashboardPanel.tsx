@@ -73,6 +73,9 @@ interface DashboardPayload {
     activeOutreachCount: number;
     convertedCount: number;
     workedTodayCount: number;
+    newLeadsWorkedToday?: number;
+    dbFollowupsWorkedToday?: number;
+    crmActionsTodayCount?: number;
     actionsTodayCount: number;
     todayOutcomeBreakdown: Record<string, number>;
     callbacks: DashboardCallbackItem[];
@@ -372,6 +375,19 @@ export default function ActorDashboardPanel({
                       ({outreach.actionsTodayCount} updates)
                     </span>
                   </div>
+                  {(Number(outreach.newLeadsWorkedToday || 0) > 0 || Number(outreach.dbFollowupsWorkedToday || 0) > 0 || Number(outreach.crmActionsTodayCount || 0) > 0) && (
+                    <div style={{ fontSize: '0.7rem', color: 'var(--text-secondary)', marginTop: '3px', display: 'flex', gap: '6px', flexWrap: 'wrap' }}>
+                      <span style={{ color: '#38bdf8', fontWeight: 600 }}>{outreach.newLeadsWorkedToday || 0} New</span>
+                      <span>•</span>
+                      <span style={{ color: '#c084fc', fontWeight: 600 }}>{outreach.dbFollowupsWorkedToday || 0} Follow-ups</span>
+                      {Number(outreach.crmActionsTodayCount || 0) > 0 && (
+                        <>
+                          <span>•</span>
+                          <span style={{ color: '#34d399', fontWeight: 600 }}>{outreach.crmActionsTodayCount} CRM</span>
+                        </>
+                      )}
+                    </div>
+                  )}
                 </div>
                 <div style={{ padding: '10px 12px', background: 'rgba(255, 255, 255, 0.02)', borderRadius: '8px', border: '1px solid var(--border-subtle)' }}>
                   <div style={{ fontSize: '0.72rem', color: 'var(--text-muted)' }}>Unworked Queue</div>

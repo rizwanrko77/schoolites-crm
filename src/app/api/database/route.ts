@@ -2,7 +2,7 @@ import { NextRequest, NextResponse } from 'next/server';
 import { getSessionUser } from '@/lib/auth';
 import { sql } from '@/lib/db';
 import { VALID_PATCH_OUTREACH_STATUSES } from '@/lib/placeStatuses';
-import { containsPattern, pushParam, type SqlValue } from '@/lib/queryParams';
+import { buildPlacesSearchCondition, pushParam, type SqlValue } from '@/lib/queryParams';
 
 async function fetchActorMetrics(userId: string) {
   const metricsRes = await sql`
@@ -67,7 +67,8 @@ export async function GET(req: NextRequest) {
     const tab = searchParams.get('tab') || 'assigned'; // 'all', 'new', or 'assigned'
     const status = searchParams.get('status') || 'all';
     const city = searchParams.get('city') || 'all';
-    const search = searchParams.get('search')?.trim().toLowerCase() || '';
+    const sort = searchParams.get('sort') || 'callbacks_first';
+    const search = searchParams.get('search')?.trim() || '';
     const parsedLimit = parseInt(searchParams.get('limit') || '50', 10);
     const limit = Number.isFinite(parsedLimit) ? Math.min(Math.max(parsedLimit, 10), 200) : 50;
     const parsedOffset = parseInt(searchParams.get('offset') || '0', 10);
@@ -127,15 +128,44 @@ export async function GET(req: NextRequest) {
     }
 
     if (search) {
-      const pattern = pushParam(params, containsPattern(search));
-      conditions.push(`(
-        LOWER(b.name) LIKE ${pattern} ESCAPE '\\' OR
-        LOWER(COALESCE(b.primary_phone, '')) LIKE ${pattern} ESCAPE '\\' OR
-        LOWER(COALESCE(b.alternative_phone, '')) LIKE ${pattern} ESCAPE '\\' OR
-        LOWER(COALESCE(b.city, '')) LIKE ${pattern} ESCAPE '\\' OR
-        LOWER(COALESCE(b.area, '')) LIKE ${pattern} ESCAPE '\\' OR
-        LOWER(COALESCE(b.street_address, '')) LIKE ${pattern} ESCAPE '\\'
-      )`);
+      const searchCond = buildPlacesSearchCondition(
+        search,
+        [
+          'b.name',
+          'b.city',
+          'b.area',
+          'b.street_address',
+          'b.formatted_address',
+          'b.place_id',
+          'b.notes',
+          'b.search_keyword',
+        ],
+        ['b.primary_phone', 'b.alternative_phone'],
+        params
+      );
+      if (searchCond) conditions.push(searchCond);
+    }
+
+    let orderBySql = `CASE WHEN b.callback_at IS NOT NULL AND b.callback_at >= NOW() THEN 0 ELSE 1 END, b.updated_at DESC`;
+    switch (sort) {
+      case 'updated_desc':
+        orderBySql = `b.updated_at DESC NULLS LAST`;
+        break;
+      case 'updated_asc':
+        orderBySql = `b.updated_at ASC NULLS FIRST`;
+        break;
+      case 'assigned_desc':
+        orderBySql = `b.assigned_at DESC NULLS LAST, b.created_at DESC`;
+        break;
+      case 'assigned_asc':
+        orderBySql = `b.assigned_at ASC NULLS LAST, b.created_at ASC`;
+        break;
+      case 'name_asc':
+        orderBySql = `LOWER(b.name) ASC`;
+        break;
+      case 'callbacks_first':
+      default:
+        break;
     }
 
     const whereClause = conditions.join(' AND ');
@@ -210,9 +240,7 @@ export async function GET(req: NextRequest) {
         FROM db_businesses b
         LEFT JOIN leads l ON b.converted_lead_id = l.id
         WHERE ${whereClause}
-        ORDER BY 
-          CASE WHEN b.callback_at IS NOT NULL AND b.callback_at >= NOW() THEN 0 ELSE 1 END,
-          b.updated_at DESC
+        ORDER BY ${orderBySql}
         LIMIT ${limitParamSql} OFFSET ${offsetParamSql}
         `,
         params

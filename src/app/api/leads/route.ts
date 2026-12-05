@@ -9,6 +9,7 @@ import {
   validatePhoneNumber,
 } from '@/lib/countries';
 import { compareDemoSlots, isDemoOverdue, isDemoTodayIST, isDemoUpcomingIST, sanitizeHttpUrl, toSlotDateKey } from '@/lib/slotFormat';
+import { matchesSearchQuery } from '@/lib/searchMatch';
 
 export async function GET(req: NextRequest) {
   try {
@@ -197,42 +198,41 @@ export async function GET(req: NextRequest) {
     // Comprehensive search covering all fields collected in create lead form + owner and manager
     if (search) {
       leads = leads.filter((l: any) => {
-        const matchField = (val?: string | null) => (val ? val.toLowerCase().includes(search) : false);
         const effDemo = resolveEffectiveDemoStatus(l.demo_status, l.status, Boolean(l.preferred_slot_date));
-
-        return (
-          matchField(l.lead_code) ||
-          matchField(l.institute_name) ||
-          matchField(l.institute_type) ||
-          matchField(l.city) ||
-          matchField(l.country) ||
-          matchField(l.student_strength) ||
-          matchField(l.current_erp_name) ||
-          matchField(l.current_erp) ||
-          matchField(l.spoc_name) ||
-          matchField(l.spoc_role) ||
-          matchField(l.spoc_phone) ||
-          matchField(l.spoc_email) ||
-          matchField(l.dm_name) ||
-          matchField(l.dm_role) ||
-          matchField(l.dm_phone) ||
-          matchField(l.dm_email) ||
-          matchField(l.additional_contact_name) ||
-          matchField(l.additional_contact_role) ||
-          matchField(l.additional_contact_phone) ||
-          matchField(l.additional_contact_email) ||
-          matchField(l.decision_flow) ||
-          matchField(toSlotDateKey(l.preferred_slot_date)) ||
-          matchField(l.preferred_slot_time) ||
-          matchField(l.preferred_slot_mode) ||
-          matchField(effDemo) ||
-          matchField(l.expected_start_date) ||
-          matchField(l.additional_details) ||
-          matchField(l.owner_name) ||
-          matchField(l.owner_code) ||
-          matchField(l.manager_name) ||
-          matchField(l.manager_code) ||
-          matchField(l.status)
+        return matchesSearchQuery(
+          search,
+          [
+            l.lead_code,
+            l.institute_name,
+            l.institute_type,
+            l.city,
+            l.country,
+            l.student_strength,
+            l.current_erp_name,
+            l.current_erp,
+            l.spoc_name,
+            l.spoc_role,
+            l.spoc_email,
+            l.dm_name,
+            l.dm_role,
+            l.dm_email,
+            l.additional_contact_name,
+            l.additional_contact_role,
+            l.additional_contact_email,
+            l.decision_flow,
+            toSlotDateKey(l.preferred_slot_date),
+            l.preferred_slot_time,
+            l.preferred_slot_mode,
+            effDemo,
+            l.expected_start_date,
+            l.additional_details,
+            l.owner_name,
+            l.owner_code,
+            l.manager_name,
+            l.manager_code,
+            l.status,
+          ],
+          [l.spoc_phone, l.dm_phone, l.additional_contact_phone]
         );
       });
     }

@@ -1,19 +1,8 @@
 import { NextResponse } from 'next/server';
 import { getSessionUser } from '@/lib/auth';
 import { sql } from '@/lib/db';
-
-/**
- * Computes midnight today in IST (Asia/Kolkata, UTC+05:30) as an ISO offset string.
- */
-function getTodayMidnightISTIso(): string {
-  const now = new Date();
-  const istMs = now.getTime() + 5.5 * 60 * 60 * 1000;
-  const ist = new Date(istMs);
-  const y = ist.getUTCFullYear();
-  const m = String(ist.getUTCMonth() + 1).padStart(2, '0');
-  const d = String(ist.getUTCDate()).padStart(2, '0');
-  return `${y}-${m}-${d}T00:00:00+05:30`;
-}
+import { getTodayMidnightISTIso } from '@/lib/slotFormat';
+import { classifyDbOutreachSplit } from '@/lib/searchMatch';
 
 /**
  * GET /api/actor/dashboard
@@ -44,6 +33,7 @@ export async function GET() {
       dbOverviewRes,
       todayLogsRes,
       callbacksRes,
+      crmActivityRes,
     ] = await Promise.all([
       // 1. Lead stats (BR tracks assigned leads + self-generated; Partners track originated leads)
       sql`
@@ -128,10 +118,11 @@ export async function GET() {
       // 7. Places outreach actions performed Today (IST)
       hasDbAccess
         ? sql`
-            SELECT action, new_status
+            SELECT place_id, business_id, action, old_status, new_status
             FROM db_place_history
             WHERE actor_id = ${user.id}
-              AND created_at >= ${todayMidnightIST}::timestamptz;
+              AND created_at >= ${todayMidnightIST}::timestamptz
+            ORDER BY created_at ASC;
           `
         : Promise.resolve([]),
       // 8. Upcoming & due callbacks from Places DB
@@ -149,6 +140,14 @@ export async function GET() {
             LIMIT 25;
           `
         : Promise.resolve([]),
+      // 9. Today's CRM Lead / Demo / Enquiry follow-up updates
+      isPartner
+        ? sql`
+            SELECT
+              (SELECT COUNT(*)::int FROM audit_logs WHERE actor_id = ${user.id} AND record_type IN ('lead', 'enquiry') AND action NOT IN ('lead_created', 'enquiry_created') AND created_at >= ${todayMidnightIST}::timestamptz) +
+              (SELECT COUNT(*)::int FROM record_notes WHERE author_id = ${user.id} AND record_type = 'lead' AND created_at >= ${todayMidnightIST}::timestamptz) as actions_count;
+          `
+        : Promise.resolve([{ actions_count: 0 }]),
     ]);
 
     const ls = leadStatsRes[0] || {};
@@ -162,8 +161,10 @@ export async function GET() {
     const conversionRate = totalLeads > 0 ? Math.round((wonLeads / totalLeads) * 100) : 0;
 
     const todayOutcomeBreakdown: Record<string, number> = {};
+    const split = classifyDbOutreachSplit(todayLogsRes);
     if (hasDbAccess) {
-      for (const row of todayLogsRes) {
+      for (const row of split.annotated) {
+        if (!row.is_outreach) continue;
         let st = String(row.new_status || row.action || 'updated').toLowerCase();
         if (st === 'contact_later') st = 'callback';
         if (row.action === 'note_added' && (st === 'new' || st === 'fresh' || st === 'assigned')) {
@@ -174,6 +175,8 @@ export async function GET() {
     }
 
     const dbOv = dbOverviewRes[0] || {};
+    const crmActionsTodayCount = Number(crmActivityRes[0]?.actions_count) || 0;
+    const workedTodayCount = Math.max(Number(dbOv.worked_today_count) || 0, split.workedTodayUnique);
 
     return NextResponse.json({
       role: user.role,
@@ -198,8 +201,11 @@ export async function GET() {
             unworkedCount: Number(dbOv.unworked_count) || 0,
             activeOutreachCount: Number(dbOv.active_outreach_count) || 0,
             convertedCount: Number(dbOv.converted_count) || 0,
-            workedTodayCount: Number(dbOv.worked_today_count) || 0,
-            actionsTodayCount: todayLogsRes.length,
+            workedTodayCount,
+            newLeadsWorkedToday: split.newLeadsWorkedToday,
+            dbFollowupsWorkedToday: split.dbFollowupsWorkedToday,
+            crmActionsTodayCount,
+            actionsTodayCount: split.outreachActionsCount,
             todayOutcomeBreakdown,
             callbacks: callbacksRes,
           }

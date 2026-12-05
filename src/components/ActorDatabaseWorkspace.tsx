@@ -156,6 +156,8 @@ export default function ActorDatabaseWorkspace({ user, refreshTrigger = 0, onCon
   const [search, setSearch] = useState('');
   const [statusFilter, setStatusFilter] = useState('all');
   const [cityFilter, setCityFilter] = useState('all');
+  const [sortBy, setSortBy] = useState('callbacks_first');
+  const [recentlyMovedLabels, setRecentlyMovedLabels] = useState<Record<string, string>>({});
   const prevSearchRef = useRef(search);
 
   // Updating / action feedback
@@ -227,7 +229,7 @@ export default function ActorDatabaseWorkspace({ user, refreshTrigger = 0, onCon
       const targetOffset = opts?.offset ?? 0;
       const append = Boolean(opts?.append);
       const silent = Boolean(opts?.silent);
-      const cacheKey = `${subTab}|${statusFilter}|${cityFilter}|${search.trim()}`;
+      const cacheKey = `${subTab}|${statusFilter}|${cityFilter}|${sortBy}|${search.trim()}`;
 
       if (!append) {
         fetchAbortRef.current?.abort();
@@ -253,8 +255,8 @@ export default function ActorDatabaseWorkspace({ user, refreshTrigger = 0, onCon
           setPendingRequest(cached.pendingRequest);
           setInitialLoading(false);
           hadInstantHit = true;
-        } else if (cityFilter === 'all' && !search.trim()) {
-          const allFull = subTabCacheRef.current.get('all|all|all|');
+        } else if (cityFilter === 'all' && sortBy === 'callbacks_first' && !search.trim()) {
+          const allFull = subTabCacheRef.current.get('all|all|all|callbacks_first|');
           if (allFull && !allFull.pagination.hasMore) {
             const derived = allFull.records.filter((rec) => {
               const norm = normalizeOutreachStatus(rec.status);
@@ -295,6 +297,7 @@ export default function ActorDatabaseWorkspace({ user, refreshTrigger = 0, onCon
         params.append('tab', subTab);
         params.append('limit', String(PAGE_SIZE));
         params.append('offset', String(targetOffset));
+        params.append('sort', sortBy);
         if (search.trim()) params.append('search', search.trim());
         if (cityFilter !== 'all') params.append('city', cityFilter);
         if ((subTab === 'assigned' || subTab === 'all') && statusFilter !== 'all') {
@@ -358,8 +361,12 @@ export default function ActorDatabaseWorkspace({ user, refreshTrigger = 0, onCon
         }
       }
     },
-    [subTab, search, statusFilter, cityFilter]
+    [subTab, search, statusFilter, cityFilter, sortBy]
   );
+
+  useEffect(() => {
+    setRecentlyMovedLabels({});
+  }, [subTab, search, statusFilter, cityFilter, sortBy]);
 
   useEffect(() => {
     const searchChanged = prevSearchRef.current !== search;
@@ -415,18 +422,22 @@ export default function ActorDatabaseWorkspace({ user, refreshTrigger = 0, onCon
     setRecords((prev) => {
       const exists = prev.some((r) => r.id === updatedPlace.id);
       if (!exists) return prev;
-      if (!staysVisible) {
-        return prev.filter((r) => r.id !== updatedPlace.id);
-      }
       return prev.map((r) => (r.id === updatedPlace.id ? { ...r, ...updatedPlace } : r));
     });
 
-    if (!staysVisible) {
-      setPagination((prev) => ({
+    // Keep the row pinned in place so the actor doesn't lose position while adding notes or converting.
+    setRecentlyMovedLabels((prev) => {
+      if (staysVisible) {
+        if (!(updatedPlace.id in prev)) return prev;
+        const next = { ...prev };
+        delete next[updatedPlace.id];
+        return next;
+      }
+      return {
         ...prev,
-        total: Math.max(0, prev.total - 1),
-      }));
-    }
+        [updatedPlace.id]: getOutreachStatusMeta(updatedPlace.status).label,
+      };
+    });
 
     setInspectedPlace((prev) => (prev && prev.id === updatedPlace.id ? { ...prev, ...updatedPlace } : prev));
     setNotesModalPlace((prev) => (prev && prev.id === updatedPlace.id ? { ...prev, ...updatedPlace } : prev));
@@ -886,13 +897,31 @@ export default function ActorDatabaseWorkspace({ user, refreshTrigger = 0, onCon
             </div>
           )}
 
-          {(search || cityFilter !== 'all' || statusFilter !== 'all') && (
+          <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
+            <label style={{ fontSize: '0.72rem', color: 'var(--text-muted)', textTransform: 'uppercase', fontWeight: 600 }}>Sort:</label>
+            <select
+              value={sortBy}
+              onChange={(e) => setSortBy(e.target.value)}
+              className="input-field"
+              style={{ padding: '7px 10px', fontSize: '0.82rem', background: '#0f172a', color: '#ffffff', maxWidth: '190px' }}
+            >
+              <option value="callbacks_first">Callbacks &amp; Latest</option>
+              <option value="updated_desc">Recently Updated</option>
+              <option value="updated_asc">Least Recently Worked</option>
+              <option value="assigned_desc">Newly Assigned</option>
+              <option value="assigned_asc">Oldest Assigned (FIFO)</option>
+              <option value="name_asc">School Name (A–Z)</option>
+            </select>
+          </div>
+
+          {(search || cityFilter !== 'all' || statusFilter !== 'all' || sortBy !== 'callbacks_first') && (
             <button
               type="button"
               onClick={() => {
                 setSearch('');
                 setCityFilter('all');
                 setStatusFilter('all');
+                setSortBy('callbacks_first');
               }}
               className="btn-secondary"
               style={{ padding: '6px 10px', fontSize: '0.78rem', color: '#f87171' }}
@@ -953,6 +982,21 @@ export default function ActorDatabaseWorkspace({ user, refreshTrigger = 0, onCon
                   : 'All assigned records have been contacted or moved into your outreach pipeline.'
                 : 'No records matching your search or stage filters.'}
             </p>
+            {search.trim() && subTab !== 'all' && (
+              <div style={{ marginTop: '14px' }}>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setStatusFilter('all');
+                    setSubTab('all');
+                  }}
+                  className="btn-primary"
+                  style={{ padding: '8px 16px', fontSize: '0.84rem' }}
+                >
+                  🔍 Search Across All Assigned Prospects
+                </button>
+              </div>
+            )}
             {subTab === 'new' && metrics.total_assigned > 0 && (
               <div style={{ marginTop: '16px', display: 'flex', gap: '10px', justifyContent: 'center', flexWrap: 'wrap' }}>
                 <button
@@ -1058,6 +1102,16 @@ export default function ActorDatabaseWorkspace({ user, refreshTrigger = 0, onCon
                         <a href={safeMaps} target="_blank" rel="noopener noreferrer" style={{ color: '#34d399', textDecoration: 'none' }}>
                           🗺️ Maps ↗
                         </a>
+                      )}
+                      {place.assigned_at && (
+                        <span style={{ color: 'var(--text-muted)' }}>
+                          📥 Assigned: {formatCompactDateTimeIST(place.assigned_at)}
+                        </span>
+                      )}
+                      {(place.updated_at || place.last_contacted_at) && (
+                        <span style={{ color: 'var(--text-muted)' }}>
+                          🕒 Updated: {formatCompactDateTimeIST(place.updated_at || place.last_contacted_at)}
+                        </span>
                       )}
                     </div>
                   </div>
@@ -1288,6 +1342,23 @@ export default function ActorDatabaseWorkspace({ user, refreshTrigger = 0, onCon
                         }}
                       >
                         📅 Callback: {formatDateTimeIST(place.callback_at)}
+                      </span>
+                    )}
+
+                    {recentlyMovedLabels[place.id] && (
+                      <span
+                        style={{
+                          padding: '3px 8px',
+                          borderRadius: '6px',
+                          fontSize: '0.72rem',
+                          fontWeight: 700,
+                          background: 'rgba(16, 185, 129, 0.14)',
+                          color: '#6ee7b7',
+                          border: '1px solid rgba(16, 185, 129, 0.35)',
+                        }}
+                        title="Kept visible so you can add notes or convert without losing your place; will filter on refresh."
+                      >
+                        ✓ Moved to {recentlyMovedLabels[place.id]} (stays until refresh)
                       </span>
                     )}
 
@@ -2098,6 +2169,13 @@ export default function ActorDatabaseWorkspace({ user, refreshTrigger = 0, onCon
                   <span style={{ fontSize: '0.72rem', color: 'var(--text-muted)', textTransform: 'uppercase' }}>Last Contacted</span>
                   <div style={{ marginTop: '2px', fontSize: '0.83rem', color: 'var(--text-secondary)' }}>
                     {inspectedPlace.last_contacted_at ? formatDateTimeIST(inspectedPlace.last_contacted_at) : 'Not contacted'}
+                  </div>
+                </div>
+
+                <div>
+                  <span style={{ fontSize: '0.72rem', color: 'var(--text-muted)', textTransform: 'uppercase' }}>Last Updated</span>
+                  <div style={{ marginTop: '2px', fontSize: '0.83rem', color: 'var(--text-secondary)' }}>
+                    {inspectedPlace.updated_at ? formatDateTimeIST(inspectedPlace.updated_at) : '—'}
                   </div>
                 </div>
 

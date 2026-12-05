@@ -120,9 +120,14 @@ export async function POST(
       RETURNING id, author_id, visibility, content, status_context, created_at;
     `;
 
+    const isAssignedOwner = place.assigned_to_user_id === currentUser.id;
+    const isRepNote = currentUser.role !== 'admin' || isAssignedOwner;
     await sql`
       UPDATE db_businesses
-      SET notes = ${content}, updated_at = NOW()
+      SET
+        notes = ${content},
+        last_contacted_at = CASE WHEN ${isRepNote} = TRUE THEN NOW() ELSE last_contacted_at END,
+        updated_at = NOW()
       WHERE id = ${place.id};
     `;
 

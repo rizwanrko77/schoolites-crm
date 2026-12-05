@@ -3,6 +3,32 @@
  */
 
 /**
+ * Returns today's 00:00:00 IST (+05:30) as an ISO offset string for database/time filtering.
+ */
+export function getTodayMidnightISTIso(): string {
+  const now = new Date();
+  const istMs = now.getTime() + 5.5 * 60 * 60 * 1000;
+  const ist = new Date(istMs);
+  const y = ist.getUTCFullYear();
+  const m = String(ist.getUTCMonth() + 1).padStart(2, '0');
+  const d = String(ist.getUTCDate()).padStart(2, '0');
+  return `${y}-${m}-${d}T00:00:00+05:30`;
+}
+
+/**
+ * Returns today's 00:00:00 IST epoch milliseconds and YYYY-MM-DD key.
+ */
+export function getTodayBoundsIST(): { dateKey: string; startMs: number; endMs: number } {
+  const midnightIso = getTodayMidnightISTIso();
+  const startMs = new Date(midnightIso).getTime();
+  return {
+    dateKey: midnightIso.slice(0, 10),
+    startMs,
+    endMs: startMs + 24 * 60 * 60 * 1000 - 1,
+  };
+}
+
+/**
  * Extract clean YYYY-MM-DD date key without UTC midnight off-by-one shifts.
  */
 export function toSlotDateKey(dateInput?: string | Date | null): string {

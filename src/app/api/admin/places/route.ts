@@ -1,7 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { getSessionUser } from '@/lib/auth';
 import { sql } from '@/lib/db';
-import { asIdList, containsPattern, pushParam, type SqlValue } from '@/lib/queryParams';
+import { asIdList, buildPlacesSearchCondition, pushParam, type SqlValue } from '@/lib/queryParams';
 
 export async function GET(req: NextRequest) {
   try {
@@ -11,11 +11,12 @@ export async function GET(req: NextRequest) {
     }
 
     const { searchParams } = new URL(req.url);
-    const search = searchParams.get('search')?.trim().toLowerCase() || '';
+    const search = searchParams.get('search')?.trim() || '';
     const status = searchParams.get('status') || 'all';
     const city = searchParams.get('city') || 'all';
     const assignedTo = searchParams.get('assigned_to') || 'all';
     const tab = searchParams.get('tab') || 'all';
+    const sort = searchParams.get('sort') || 'fresh_first';
     const parsedPage = parseInt(searchParams.get('page') || '1', 10);
     const parsedLimit = parseInt(searchParams.get('limit') || '50', 10);
     const page = Number.isFinite(parsedPage) && parsedPage > 0 ? parsedPage : 1;
@@ -52,16 +53,44 @@ export async function GET(req: NextRequest) {
     }
 
     if (search) {
-      const pattern = pushParam(params, containsPattern(search));
-      conditions.push(`(
-        LOWER(b.name) LIKE ${pattern} ESCAPE '\\' OR
-        LOWER(COALESCE(b.primary_phone, '')) LIKE ${pattern} ESCAPE '\\' OR
-        LOWER(COALESCE(b.alternative_phone, '')) LIKE ${pattern} ESCAPE '\\' OR
-        LOWER(COALESCE(b.city, '')) LIKE ${pattern} ESCAPE '\\' OR
-        LOWER(COALESCE(b.search_keyword, '')) LIKE ${pattern} ESCAPE '\\' OR
-        LOWER(COALESCE(b.street_address, '')) LIKE ${pattern} ESCAPE '\\' OR
-        LOWER(COALESCE(b.place_id, '')) LIKE ${pattern} ESCAPE '\\'
-      )`);
+      const searchCond = buildPlacesSearchCondition(
+        search,
+        [
+          'b.name',
+          'b.city',
+          'b.area',
+          'b.search_keyword',
+          'b.street_address',
+          'b.formatted_address',
+          'b.place_id',
+          'b.notes',
+        ],
+        ['b.primary_phone', 'b.alternative_phone'],
+        params
+      );
+      if (searchCond) conditions.push(searchCond);
+    }
+
+    let orderBySql = `CASE WHEN b.status = 'fresh' THEN 0 ELSE 1 END, b.created_at DESC`;
+    switch (sort) {
+      case 'updated_desc':
+        orderBySql = `b.updated_at DESC NULLS LAST`;
+        break;
+      case 'updated_asc':
+        orderBySql = `b.updated_at ASC NULLS FIRST`;
+        break;
+      case 'assigned_desc':
+        orderBySql = `b.assigned_at DESC NULLS LAST, b.created_at DESC`;
+        break;
+      case 'assigned_asc':
+        orderBySql = `b.assigned_at ASC NULLS LAST, b.created_at ASC`;
+        break;
+      case 'name_asc':
+        orderBySql = `LOWER(b.name) ASC`;
+        break;
+      case 'fresh_first':
+      default:
+        break;
     }
 
     const whereClause = conditions.join(' AND ');
@@ -155,9 +184,7 @@ export async function GET(req: NextRequest) {
       LEFT JOIN users u ON b.assigned_to_user_id = u.id
       LEFT JOIN leads l ON b.converted_lead_id = l.id
       WHERE ${whereClause}
-      ORDER BY 
-        CASE WHEN b.status = 'fresh' THEN 0 ELSE 1 END,
-        b.created_at DESC
+      ORDER BY ${orderBySql}
       LIMIT ${limitPlaceholder} OFFSET ${offsetPlaceholder}
     `, params);
 

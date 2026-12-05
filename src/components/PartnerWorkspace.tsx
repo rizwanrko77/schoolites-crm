@@ -8,6 +8,7 @@ import LeadTableControls from '@/components/LeadTableControls';
 import ActorShell, { NavItem } from '@/components/ActorShell';
 import DemoSlotCell from '@/components/DemoSlotCell';
 import { compareDemoSlots } from '@/lib/slotFormat';
+import { matchesSearchQuery } from '@/lib/searchMatch';
 import {
   LEAD_STATUSES,
   getStatusMeta,
@@ -315,14 +316,11 @@ export default function PartnerWorkspace({ roleTitle, roleBadgeClass, roleColor 
       if (!matchEnquiryStatus || !matchLeadStage) return false;
 
       if (!enquirySearch.trim()) return true;
-      const q = enquirySearch.toLowerCase().trim();
-      const matchCode = (e.enquiry_code || '').toLowerCase().includes(q);
-      const matchInst = (e.institute_name || '').toLowerCase().includes(q) || (e.institute_type || '').toLowerCase().includes(q);
-      const matchCity = (e.city || '').toLowerCase().includes(q);
-      const matchSpoc = (e.spoc_name || '').toLowerCase().includes(q);
-      const matchPromoter = (e.promoter_code || '').toLowerCase().includes(q) || (e.promoter_name || '').toLowerCase().includes(q);
-      const matchLeadCode = (e.lead_code || '').toLowerCase().includes(q);
-      return matchCode || matchInst || matchCity || matchSpoc || matchPromoter || matchLeadCode;
+      return matchesSearchQuery(
+        enquirySearch,
+        [e.enquiry_code, e.institute_name, e.institute_type, e.city, e.spoc_name, e.promoter_code, e.promoter_name, e.lead_code],
+        [e.phone]
+      );
     });
   }, [enquiries, enquirySearch, enquiryStatusFilter, enquiryLeadStageFilter]);
 
@@ -349,14 +347,11 @@ export default function PartnerWorkspace({ roleTitle, roleBadgeClass, roleColor 
       if (!matchEnquiryStatus || !matchLeadStage) return false;
 
       if (!enquirySearch.trim()) return true;
-      const q = enquirySearch.toLowerCase().trim();
-      const matchCode = (e.enquiry_code || '').toLowerCase().includes(q);
-      const matchInst = (e.institute_name || '').toLowerCase().includes(q) || (e.institute_type || '').toLowerCase().includes(q);
-      const matchCity = (e.city || '').toLowerCase().includes(q);
-      const matchSpoc = (e.spoc_name || '').toLowerCase().includes(q);
-      const matchPromoter = (e.promoter_code || '').toLowerCase().includes(q) || (e.promoter_name || '').toLowerCase().includes(q);
-      const matchLeadCode = (e.lead_code || '').toLowerCase().includes(q);
-      return matchCode || matchInst || matchCity || matchSpoc || matchPromoter || matchLeadCode;
+      return matchesSearchQuery(
+        enquirySearch,
+        [e.enquiry_code, e.institute_name, e.institute_type, e.city, e.spoc_name, e.promoter_code, e.promoter_name, e.lead_code],
+        [e.phone]
+      );
     });
   }, [promoterEnquiries, enquirySearch, enquiryStatusFilter, enquiryLeadStageFilter]);
 
