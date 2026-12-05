@@ -2,7 +2,15 @@
 
 import React from 'react';
 import { getDemoStatusMeta, resolveEffectiveDemoStatus } from '@/lib/leadStatuses';
-import { formatSlotDate, formatSlotTime, getSlotModeIcon, isDemoOverdue, sanitizeHttpUrl } from '@/lib/slotFormat';
+import {
+  formatCompactDateTimeIST,
+  formatSlotDate,
+  formatSlotTime,
+  getSlotModeIcon,
+  isActiveScheduledDemoStatus,
+  isDemoOverdue,
+  sanitizeHttpUrl,
+} from '@/lib/slotFormat';
 
 interface DemoSlotCellProps {
   lead: {
@@ -12,12 +20,16 @@ interface DemoSlotCellProps {
     preferred_slot_time?: string | null;
     preferred_slot_mode?: string | null;
     demo_meet_url?: string | null;
+    demo_completed_at?: string | null;
+    demo_updated_at?: string | null;
   };
 }
 
 /**
- * Shared table cell rendering a lead's scheduled Demo Slot, Mode, Meet URL link,
- * Demo execution status pill, and IST Overdue warning.
+ * Shared table cell rendering a lead's Demo status cleanly:
+ * - Active demos (scheduled/rescheduled/followup_scheduled): scheduled slot, mode & Join link
+ * - Completed demos: completed date/time in IST (hiding mode & Join link; original slot in tooltip)
+ * - Cancelled demos: cancelled badge & original slot date/time (hiding mode & Join link)
  */
 export default function DemoSlotCell({ lead }: DemoSlotCellProps) {
   const effDemo = resolveEffectiveDemoStatus(
@@ -26,6 +38,7 @@ export default function DemoSlotCell({ lead }: DemoSlotCellProps) {
     Boolean(lead.preferred_slot_date)
   );
   const meta = getDemoStatusMeta(effDemo);
+  const isActive = isActiveScheduledDemoStatus(effDemo);
   const overdue = isDemoOverdue(
     lead.preferred_slot_date,
     lead.preferred_slot_time,
@@ -33,10 +46,24 @@ export default function DemoSlotCell({ lead }: DemoSlotCellProps) {
     lead.status
   );
 
+  const scheduledText = [formatSlotDate(lead.preferred_slot_date), formatSlotTime(lead.preferred_slot_time)]
+    .filter(Boolean)
+    .join(' • ');
+  const completedText =
+    effDemo === 'completed'
+      ? formatCompactDateTimeIST(lead.demo_completed_at || lead.demo_updated_at) || scheduledText
+      : '';
+  const modeLabel = lead.preferred_slot_mode || 'Virtual Meet';
+  const hoverDetails = scheduledText
+    ? `Scheduled: ${scheduledText}${lead.preferred_slot_mode ? ` (${modeLabel})` : ''}`
+    : undefined;
   const hasSlot = Boolean(lead.preferred_slot_date || lead.preferred_slot_time || lead.preferred_slot_mode);
 
   return (
-    <div style={{ display: 'flex', flexDirection: 'column', gap: '4px' }}>
+    <div
+      style={{ display: 'flex', flexDirection: 'column', gap: '4px' }}
+      title={!isActive && effDemo !== 'not_scheduled' ? hoverDetails : undefined}
+    >
       <div style={{ display: 'flex', alignItems: 'center', gap: '5px', flexWrap: 'wrap' }}>
         <span
           style={{
@@ -77,14 +104,26 @@ export default function DemoSlotCell({ lead }: DemoSlotCellProps) {
         )}
       </div>
 
-      {hasSlot ? (
+      {effDemo === 'completed' ? (
+        <div style={{ fontWeight: 600, color: 'var(--text-primary)', fontSize: '0.8rem' }}>
+          {completedText || 'Completed'}
+        </div>
+      ) : effDemo === 'cancelled' ? (
+        scheduledText ? (
+          <div style={{ fontWeight: 500, color: 'var(--text-muted)', fontSize: '0.78rem' }}>
+            {scheduledText}
+          </div>
+        ) : (
+          <span style={{ color: 'var(--text-muted)', fontSize: '0.76rem' }}>Cancelled</span>
+        )
+      ) : hasSlot ? (
         <>
           <div style={{ fontWeight: 600, color: 'var(--text-primary)', fontSize: '0.8rem' }}>
-            {[formatSlotDate(lead.preferred_slot_date), formatSlotTime(lead.preferred_slot_time)].filter(Boolean).join(' • ') || 'Slot TBD'}
+            {scheduledText || 'Slot TBD'}
           </div>
           <div style={{ fontSize: '0.73rem', color: 'var(--text-secondary)', display: 'flex', alignItems: 'center', gap: '6px', flexWrap: 'wrap' }}>
             <span>
-              {getSlotModeIcon(lead.preferred_slot_mode)} {lead.preferred_slot_mode || 'Virtual Meet'}
+              {getSlotModeIcon(lead.preferred_slot_mode)} {modeLabel}
             </span>
             {sanitizeHttpUrl(lead.demo_meet_url) && (
               <a

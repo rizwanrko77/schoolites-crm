@@ -5,10 +5,12 @@ import { getDemoStatusMeta, getStatusMeta, resolveEffectiveDemoStatus } from '@/
 import { getOutreachStatusMeta } from '@/lib/placeStatuses';
 import {
   compareDemoSlots,
+  formatCompactDateTimeIST,
   formatDateTimeIST,
   formatSlotDate,
   formatSlotTime,
   getSlotModeIcon,
+  isActiveScheduledDemoStatus,
   isDemoOverdue,
   isDemoTodayIST,
   isDemoUpcomingIST,
@@ -30,6 +32,8 @@ interface DashboardDemoItem {
   preferred_slot_time: string | null;
   preferred_slot_mode: string | null;
   demo_meet_url: string | null;
+  demo_completed_at?: string | null;
+  demo_updated_at?: string | null;
   owner_name: string | null;
   manager_name: string | null;
 }
@@ -503,8 +507,19 @@ export default function ActorDashboardPanel({
                 const effDemo = resolveEffectiveDemoStatus(d.demo_status, d.status, Boolean(d.preferred_slot_date));
                 const dm = getDemoStatusMeta(effDemo);
                 const stageMeta = getStatusMeta(d.status);
+                const isActive = isActiveScheduledDemoStatus(effDemo);
                 const overdue = isDemoOverdue(d.preferred_slot_date, d.preferred_slot_time, effDemo, d.status);
-                const safeUrl = sanitizeHttpUrl(d.demo_meet_url);
+                const safeUrl = isActive ? sanitizeHttpUrl(d.demo_meet_url) : null;
+                const scheduledText = [formatSlotDate(d.preferred_slot_date), formatSlotTime(d.preferred_slot_time)]
+                  .filter(Boolean)
+                  .join(' ');
+                const completedText =
+                  effDemo === 'completed'
+                    ? formatCompactDateTimeIST(d.demo_completed_at || d.demo_updated_at) || scheduledText
+                    : '';
+                const hoverDetails = scheduledText
+                  ? `Scheduled: ${scheduledText} (${d.preferred_slot_mode || 'Virtual Meet'})`
+                  : undefined;
 
                 return (
                   <div
@@ -550,24 +565,39 @@ export default function ActorDashboardPanel({
                       </div>
                     </div>
 
-                    <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '8px', fontSize: '0.78rem', color: 'var(--text-secondary)' }}>
+                    <div
+                      style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '8px', fontSize: '0.78rem', color: 'var(--text-secondary)' }}
+                      title={!isActive ? hoverDetails : undefined}
+                    >
                       <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
-                        <span style={{ color: '#e2e8f0', fontWeight: 600 }}>
-                          {formatSlotDate(d.preferred_slot_date)} {formatSlotTime(d.preferred_slot_time)}
-                        </span>
-                        <span>
-                          {getSlotModeIcon(d.preferred_slot_mode)} {d.preferred_slot_mode || 'Virtual Meet'}
-                        </span>
-                        {safeUrl && (
-                          <a
-                            href={safeUrl}
-                            target="_blank"
-                            rel="noopener noreferrer"
-                            onClick={(e) => e.stopPropagation()}
-                            style={{ color: '#38bdf8', fontWeight: 700, textDecoration: 'none' }}
-                          >
-                            🎥 Join ↗
-                          </a>
+                        {effDemo === 'completed' ? (
+                          <span style={{ color: '#e2e8f0', fontWeight: 600 }}>
+                            Completed: {completedText || 'Done'}
+                          </span>
+                        ) : effDemo === 'cancelled' ? (
+                          <span style={{ color: 'var(--text-muted)', fontWeight: 500 }}>
+                            {scheduledText || 'Cancelled'}
+                          </span>
+                        ) : (
+                          <>
+                            <span style={{ color: '#e2e8f0', fontWeight: 600 }}>
+                              {scheduledText}
+                            </span>
+                            <span>
+                              {getSlotModeIcon(d.preferred_slot_mode)} {d.preferred_slot_mode || 'Virtual Meet'}
+                            </span>
+                            {safeUrl && (
+                              <a
+                                href={safeUrl}
+                                target="_blank"
+                                rel="noopener noreferrer"
+                                onClick={(e) => e.stopPropagation()}
+                                style={{ color: '#38bdf8', fontWeight: 700, textDecoration: 'none' }}
+                              >
+                                🎥 Join ↗
+                              </a>
+                            )}
+                          </>
                         )}
                       </div>
                       <span style={{ fontSize: '0.73rem', color: stageMeta.color }}>

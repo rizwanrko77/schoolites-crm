@@ -60,7 +60,7 @@ export async function GET(req: NextRequest) {
                l.current_erp, l.current_erp_name,
                l.spoc_name, l.spoc_role, l.spoc_phone, l.spoc_email,
                l.decision_flow, l.preferred_slot_date, l.preferred_slot_time, l.preferred_slot_mode,
-               l.demo_status, l.demo_updated_at,
+               l.demo_status, l.demo_updated_at, l.demo_completed_at,
                l.expected_start_date, l.additional_details,
                l.status, l.deal_value, l.is_duplicate, l.duplicate_of_lead_id, l.duplicate_flag_cleared,
                l.created_at, l.updated_at,

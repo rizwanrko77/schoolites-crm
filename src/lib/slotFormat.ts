@@ -118,6 +118,15 @@ export function formatDateTimeIST(input?: string | Date | null): string {
 }
 
 /**
+ * Compact date+time in IST for table cells (e.g. "02 Dec 2026 • 01:39 pm").
+ */
+export function formatCompactDateTimeIST(input?: string | Date | null): string {
+  const full = formatDateTimeIST(input);
+  if (!full) return '';
+  return full.replace(/\s+IST$/, '').replace(', ', ' • ');
+}
+
+/**
  * True when an active scheduled/rescheduled/follow-up demo's IST slot time has passed without completion/cancellation.
  */
 export function isDemoOverdue(

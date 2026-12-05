@@ -7,7 +7,7 @@ import {
   getOutreachStatusMeta,
   normalizeOutreachStatus,
 } from '@/lib/placeStatuses';
-import { formatDateTimeIST, formatSlotDate, formatSlotTime, sanitizeHttpUrl } from '@/lib/slotFormat';
+import { formatCompactDateTimeIST, formatDateTimeIST, formatSlotDate, formatSlotTime, sanitizeHttpUrl } from '@/lib/slotFormat';
 
 interface PlaceRecord {
   id: string;
@@ -49,6 +49,8 @@ interface PlaceRecord {
   converted_demo_time?: string | null;
   converted_demo_mode?: string | null;
   converted_demo_meet_url?: string | null;
+  converted_demo_completed_at?: string | null;
+  converted_demo_updated_at?: string | null;
 }
 
 interface PlaceNote {
@@ -1022,7 +1024,13 @@ export default function ActorDatabaseWorkspace({ user, refreshTrigger = 0, onCon
                               alignItems: 'center',
                               gap: '4px',
                             }}
-                            title={place.converted_demo_date ? `Demo: ${formatSlotDate(place.converted_demo_date)} ${formatSlotTime(place.converted_demo_time)}` : undefined}
+                            title={
+                              effDemo === 'completed' && (place.converted_demo_completed_at || place.converted_demo_updated_at)
+                                ? `Completed: ${formatCompactDateTimeIST(place.converted_demo_completed_at || place.converted_demo_updated_at)}${place.converted_demo_date ? ` • Scheduled: ${formatSlotDate(place.converted_demo_date)} ${formatSlotTime(place.converted_demo_time)}` : ''}`
+                                : place.converted_demo_date
+                                  ? `Scheduled: ${formatSlotDate(place.converted_demo_date)} ${formatSlotTime(place.converted_demo_time)}`
+                                  : undefined
+                            }
                           >
                             <span>{dm.icon}</span>
                             <span>{dm.label}</span>
@@ -1186,11 +1194,35 @@ export default function ActorDatabaseWorkspace({ user, refreshTrigger = 0, onCon
                             {place.converted_lead_code}
                           </span>
                         )}
-                        {place.converted_demo_date && (
-                          <span style={{ color: '#67e8f9', fontSize: '0.74rem', fontWeight: 600 }}>
-                            • 📅 {formatSlotDate(place.converted_demo_date)} {formatSlotTime(place.converted_demo_time)}
-                          </span>
-                        )}
+                        {(() => {
+                          const effDemo = resolveEffectiveDemoStatus(
+                            place.converted_demo_status,
+                            place.converted_lead_status,
+                            Boolean(place.converted_demo_date)
+                          );
+                          if (effDemo === 'completed') {
+                            const doneAt =
+                              formatCompactDateTimeIST(place.converted_demo_completed_at || place.converted_demo_updated_at) ||
+                              [formatSlotDate(place.converted_demo_date), formatSlotTime(place.converted_demo_time)].filter(Boolean).join(' ');
+                            return doneAt ? (
+                              <span style={{ color: '#6ee7b7', fontSize: '0.74rem', fontWeight: 600 }}>
+                                • ✅ {doneAt}
+                              </span>
+                            ) : null;
+                          }
+                          if (effDemo === 'cancelled') {
+                            return (
+                              <span style={{ color: '#fca5a5', fontSize: '0.74rem', fontWeight: 600 }}>
+                                • ❌ Cancelled
+                              </span>
+                            );
+                          }
+                          return place.converted_demo_date ? (
+                            <span style={{ color: '#67e8f9', fontSize: '0.74rem', fontWeight: 600 }}>
+                              • 📅 {formatSlotDate(place.converted_demo_date)} {formatSlotTime(place.converted_demo_time)}
+                            </span>
+                          ) : null;
+                        })()}
                       </span>
                     ) : (
                       <select
@@ -1996,6 +2028,13 @@ export default function ActorDatabaseWorkspace({ user, refreshTrigger = 0, onCon
                       {inspectedPlace.converted_demo_date && (
                         <span>
                           <strong>Demo Slot:</strong> {formatSlotDate(inspectedPlace.converted_demo_date)} {formatSlotTime(inspectedPlace.converted_demo_time)} ({inspectedPlace.converted_demo_mode || 'Virtual Meet'})
+                        </span>
+                      )}
+                      {(inspectedPlace.converted_demo_completed_at || (effDemo === 'completed' && inspectedPlace.converted_demo_updated_at)) && (
+                        <span style={{ color: '#34d399', fontWeight: 600 }}>
+                          {effDemo === 'completed'
+                            ? `✅ Completed on ${formatDateTimeIST(inspectedPlace.converted_demo_completed_at || inspectedPlace.converted_demo_updated_at)}`
+                            : `✓ Prior demo completed on ${formatDateTimeIST(inspectedPlace.converted_demo_completed_at)}`}
                         </span>
                       )}
                       {safeMeetUrl && (

@@ -198,6 +198,8 @@ export async function GET(req: NextRequest) {
           l.preferred_slot_time as converted_demo_time,
           l.preferred_slot_mode as converted_demo_mode,
           l.demo_meet_url as converted_demo_meet_url,
+          l.demo_completed_at as converted_demo_completed_at,
+          l.demo_updated_at as converted_demo_updated_at,
           (
             SELECT COUNT(*)::int
             FROM record_notes rn
@@ -360,6 +362,8 @@ export async function PATCH(req: NextRequest) {
           l.preferred_slot_time as converted_demo_time,
           l.preferred_slot_mode as converted_demo_mode,
           l.demo_meet_url as converted_demo_meet_url,
+          l.demo_completed_at as converted_demo_completed_at,
+          l.demo_updated_at as converted_demo_updated_at,
           (
             SELECT COUNT(*)::int
             FROM record_notes rn

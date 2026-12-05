@@ -84,7 +84,7 @@ export async function GET() {
             SELECT
               l.id, l.lead_code, l.institute_name, l.city, l.spoc_name, l.spoc_phone,
               l.status, l.demo_status, l.preferred_slot_date, l.preferred_slot_time,
-              l.preferred_slot_mode, l.demo_meet_url,
+              l.preferred_slot_mode, l.demo_meet_url, l.demo_completed_at, l.demo_updated_at,
               u_own.name as owner_name, u_mgr.name as manager_name
             FROM leads l
             LEFT JOIN users u_own ON l.owner_id = u_own.id
@@ -99,7 +99,7 @@ export async function GET() {
             SELECT
               l.id, l.lead_code, l.institute_name, l.city, l.spoc_name, l.spoc_phone,
               l.status, l.demo_status, l.preferred_slot_date, l.preferred_slot_time,
-              l.preferred_slot_mode, l.demo_meet_url,
+              l.preferred_slot_mode, l.demo_meet_url, l.demo_completed_at, l.demo_updated_at,
               u_own.name as owner_name, u_mgr.name as manager_name
             FROM leads l
             LEFT JOIN users u_own ON l.owner_id = u_own.id
